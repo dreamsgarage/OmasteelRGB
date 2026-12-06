@@ -69,12 +69,85 @@ def _hidraw_nodes():
             "product_id": product,
             "hid_name": info.get("HID_NAME", ""),
             "driver": info.get("DRIVER", ""),
+            "interface": _interface_number(sysfs),
         })
     return found
 
 
+def _interface_number(sysfs):
+    """The USB interface a hidraw node belongs to, from sysfs, or None.
+
+    /sys/class/hidraw/hidrawN/device is the HID device; its parent is the USB
+    interface, which carries bInterfaceNumber (hex, "00")."""
+    try:
+        interface_dir = os.path.dirname(os.path.realpath(os.path.join(sysfs, "device")))
+    except OSError:
+        return None
+    raw = _read(os.path.join(interface_dir, "bInterfaceNumber")).strip()
+    try:
+        return int(raw, 16)
+    except ValueError:
+        return None
+
+
 def _accessible(node):
     return os.access(node, os.R_OK | os.W_OK)
+
+
+def _node_open_to_user(node):
+    """True if this user can read or write the node. Reading alone is the
+    exposure that matters on an input interface."""
+    return os.access(node, os.R_OK) or os.access(node, os.W_OK)
+
+
+# The KLC's lighting interface. Interface 1 is a Consumer Control input.
+KLC_CONTROL_INTERFACE = 0
+
+RULES_DIRS = ("/etc/udev/rules.d",)
+_RULE_VENDOR_RE = re.compile(r'ATTRS?\{idVendor\}\s*==\s*"([^"]*)"', re.I)
+_RULE_PRODUCT_RE = re.compile(r'ATTRS?\{idProduct\}\s*==\s*"([^"]*)"', re.I)
+_RULE_INTERFACE_RE = re.compile(
+    r'(ENV\{ID_USB_INTERFACE_NUM\}|ATTRS?\{bInterfaceNumber\})\s*==\s*"00"', re.I)
+_RULE_GRANT_RE = re.compile(r'uaccess|MODE\s*:?=\s*"0?[0-7][1-7][0-7]"|MODE\s*:?=\s*"0?[0-7][0-7][1-7]"|GROUP\s*:?=|OWNER\s*:?=', re.I)
+
+
+def _matches_klc(pattern_value, ids):
+    """Does a udev glob such as "1122", "11*" or "113[aA]" cover a KLC id?"""
+    import fnmatch
+    pattern = pattern_value.lower()
+    return any(fnmatch.fnmatchcase("%04x" % i, pattern) for i in ids)
+
+
+def broad_klc_rules(rules_dirs=None):
+    """udev rule files that grant a user access to KLC hidraw nodes without
+    limiting it to interface 00, one entry per file: {"path", "lines"}.
+
+    That is OmasteelRGB's own rule before 0.1.1 and msi-perkeyrgb's
+    99-msi-rgb.rules (MODE="0666"). Either one also opens interface 1, the
+    keyboard's Consumer Control input. Read-only; unreadable files are
+    skipped."""
+    found = []
+    for directory in rules_dirs or RULES_DIRS:
+        for path in sorted(glob.glob(os.path.join(directory, "*.rules"))):
+            lines = []
+            for line in _read(path).splitlines():
+                text = line.strip()
+                if not text or text.startswith("#"):
+                    continue
+                if "hidraw" not in text and "SUBSYSTEM" in text:
+                    continue
+                vendor = _RULE_VENDOR_RE.search(text)
+                if not vendor or not _matches_klc(vendor.group(1), (VENDOR_STEELSERIES,)):
+                    continue
+                product = _RULE_PRODUCT_RE.search(text)
+                if product and not _matches_klc(product.group(1), KLC_PRODUCT_IDS):
+                    continue
+                if _RULE_INTERFACE_RE.search(text) or not _RULE_GRANT_RE.search(text):
+                    continue
+                lines.append(text)
+            if lines:
+                found.append({"path": path, "lines": lines})
+    return found
 
 
 def scan():
@@ -104,13 +177,34 @@ def scan():
             "nodes": [],
             "lights_known": False,
         })
-        device["nodes"].append({"path": entry["node"], "accessible": _accessible(entry["node"])})
+        device["nodes"].append({
+            "path": entry["node"],
+            "interface": entry["interface"],
+            "accessible": _accessible(entry["node"]),
+            "open_to_user": _node_open_to_user(entry["node"]),
+        })
 
     out = []
     for device in devices.values():
         device["nodes"].sort(key=lambda n: n["path"])
-        device["accessible"] = any(n["accessible"] for n in device["nodes"])
         device["interfaces"] = len(device["nodes"])
+        if device["kind"] == "klc":
+            # Only interface 00 counts as access: it is the only node the
+            # bridge will open. Any other KLC node this user can open is
+            # exposure left by an older, broader rule (OmasteelRGB before
+            # 0.1.1, or msi-perkeyrgb), and udev does not take an ACL or a
+            # mode back when a rule is replaced, so it is checked on the node
+            # itself, not only in the rule files.
+            device["accessible"] = any(
+                n["accessible"] for n in device["nodes"]
+                if n["interface"] == KLC_CONTROL_INTERFACE)
+            device["exposed_nodes"] = [
+                n["path"] for n in device["nodes"]
+                if n["interface"] != KLC_CONTROL_INTERFACE and n["open_to_user"]]
+            device["broad_rules"] = broad_klc_rules()
+            device["overexposed"] = bool(device["exposed_nodes"] or device["broad_rules"])
+        else:
+            device["accessible"] = any(n["accessible"] for n in device["nodes"])
         if device["kind"] == "klc" and not device["accessible"]:
             device["status"] = "needs-access"
             device["hint"] = (

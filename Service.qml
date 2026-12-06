@@ -19,6 +19,12 @@ Item {
   readonly property bool hasDevice: device !== null
   readonly property bool accessible: !!device && device.accessible === true
   readonly property bool needsAccess: !!device && device.status === "needs-access"
+  // An older, broader rule still lets this user open more than the lighting
+  // interface (see bridge/detect.py). Lighting keeps working; the panel asks
+  // to narrow it.
+  readonly property bool overexposed: !!device && device.overexposed === true
+  readonly property var exposedNodes: device && device.exposed_nodes ? device.exposed_nodes : []
+  readonly property var broadRules: device && device.broad_rules ? device.broad_rules : []
   readonly property string deviceName: Model.deviceLabel(device)
 
   property bool hasSnapshot: false

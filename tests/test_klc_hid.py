@@ -212,6 +212,10 @@ class FakeHid:
     def device(self):
         return FakeHidDevice(self.log, self.refuse)
 
+    def enumerate(self, vid, pid):
+        return [{"path": b"/dev/hidraw0", "interface_number": 0,
+                 "vendor_id": vid, "product_id": pid}]
+
 
 class FakeClock:
     def __init__(self):
@@ -342,7 +346,34 @@ def test_opens_the_vendor_interface_by_path_whatever_the_enumeration_order():
     assert fake.log[0] == ("open_path", b"/dev/hidraw0")
 
 
-def test_falls_back_to_vendor_product_when_hidapi_cannot_enumerate():
-    fake = FakeHid()
-    klc_hid.KLCDevice(hid_module=fake, sleep=lambda s: None)
-    assert fake.log[0] == ("open", klc_hid.VENDOR_ID, 0x1122)
+class FakeHidNoEnumerate(FakeHid):
+    enumerate = None
+
+
+class FakeHidOnlyConsumerControl(FakeHid):
+    def enumerate(self, vid, pid):
+        return [{"path": b"/dev/hidraw1", "interface_number": 1,
+                 "vendor_id": vid, "product_id": pid}]
+
+
+class FakeHidUnknownInterface(FakeHid):
+    def enumerate(self, vid, pid):
+        # hidapi reports -1 when the backend cannot tell the interface.
+        return [{"path": b"/dev/hidraw0", "interface_number": -1,
+                 "vendor_id": vid, "product_id": pid}]
+
+
+@pytest.mark.parametrize("fake_class", [
+    FakeHidNoEnumerate, FakeHidOnlyConsumerControl, FakeHidUnknownInterface])
+def test_refuses_to_open_anything_but_a_positively_identified_interface_0(fake_class):
+    fake = fake_class()
+    with pytest.raises(klc_hid.KLCError, match="interface"):
+        klc_hid.KLCDevice(hid_module=fake, sleep=lambda s: None)
+    assert not [entry for entry in fake.log if entry[0] in ("open", "open_path")]
+
+
+def test_refuses_a_caller_path_that_is_not_interface_0():
+    fake = FakeHidWithInterfaces()
+    with pytest.raises(klc_hid.KLCError, match="not the keyboard's lighting interface"):
+        klc_hid.KLCDevice(path=b"/dev/hidraw1", hid_module=fake, sleep=lambda s: None)
+    assert fake.log == []

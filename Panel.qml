@@ -24,11 +24,17 @@ Panel {
   readonly property var keySuggestions: Model.keySuggestions(keyField.text, keyboard.keyNames, keyboard.aliasNames, 12)
   readonly property string accentHex: Model.normalizeHex(String(Color.accent))
   readonly property var swatches: Model.palette(accentHex)
-  readonly property string accessCommands: Model.accessCommands(keyboard.pluginDir)
+  readonly property string accessCommands: Model.accessCommands(keyboard.pluginDir, keyboard.device)
+  readonly property string verifyCommand: Model.verifyCommand(keyboard.device)
+  readonly property string controlNode: Model.controlNode(keyboard.device)
+  // Set by "Check again" on the narrowing card, so the panel can say the
+  // narrower access was verified rather than just dropping the card.
+  property bool narrowingChecked: false
 
   // PanelHero upper-cases and elides its meta line; keep these short.
   readonly property string statusLine: !keyboard.hasDevice ? "No keyboard found"
     : keyboard.needsAccess ? "Needs device access"
+    : keyboard.overexposed ? "Device access too broad"
     : !keyboard.hasSnapshot ? "Onboard profile, untouched"
     : keyboard.lightsOn ? "Plugin profile · " + keyboard.baseColor
     : "Lights off"
@@ -426,6 +432,81 @@ Panel {
                 onClicked: keyboard.refresh()
               }
             }
+          }
+
+          // ---------- access broader than the lighting interface ----------
+          Column {
+            visible: keyboard.hasDevice && !keyboard.needsAccess && keyboard.overexposed
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: "NARROW DEVICE ACCESS"
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              text: "An older udev rule gives you more than the lighting controller. "
+                + (keyboard.exposedNodes.length
+                  ? "You can still open " + keyboard.exposedNodes.join(", ") + ", the keyboard's media and hotkey input. "
+                  : "")
+                + (keyboard.broadRules.length
+                  ? "Rule" + (keyboard.broadRules.length > 1 ? "s" : "") + " without the interface limit: "
+                    + keyboard.broadRules.map(function (r) { return r.path }).join(", ") + ". "
+                  : "")
+                + "Lighting keeps working. Run these once to replace the rule and take that access back, then check again."
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              text: root.accessCommands
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WrapAnywhere
+            }
+
+            Row {
+              spacing: Style.space(8)
+
+              Button {
+                text: "Copy commands"
+                iconText: "󰆏"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: if (root.bar) root.bar.run("wl-copy " + root.bar.shellQuote(root.accessCommands))
+              }
+
+              Button {
+                text: "Check again"
+                iconText: "󰑐"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: {
+                  root.narrowingChecked = true
+                  keyboard.refresh()
+                }
+              }
+            }
+          }
+
+          Text {
+            visible: root.narrowingChecked && keyboard.hasDevice && keyboard.accessible && !keyboard.overexposed
+            textFormat: Text.PlainText
+            width: parent.width
+            text: "Verified: only the lighting controller (" + root.controlNode + ") is open to you. To see it yourself: " + root.verifyCommand
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
           }
 
           // ---------- first-write confirmation ----------

@@ -52,14 +52,29 @@ plugin itself never calls sudo or pkexec. The panel shows these exact commands, 
 access is missing:
 
 ```bash
-sudo install -m644 -o root -g root ~/.config/omarchy/plugins/steelseries.keyboard/udev/70-steelseries-klc.rules /etc/udev/rules.d/
 sudo rm -f /etc/udev/rules.d/99-msi-rgb.rules     # msi-perkeyrgb's world-writable rule, if present
+sudo install -m644 -o root -g root ~/.config/omarchy/plugins/steelseries.keyboard/udev/70-steelseries-klc.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=hidraw --action=add
 ```
 
 The rule uses `TAG+="uaccess"` with `MODE="0660"`; the comments in the rule file explain why both matter.
+It grants only the keyboard's lighting interface (USB interface `00`). The other interface, `01`, carries
+media and hotkey input and stays root-only.
+
+Check it with `getfacl -p /dev/hidraw*`: your user should appear on exactly one node, the one whose
+`udevadm info` shows `ID_USB_INTERFACE_NUM=00`.
+
 Updates: `omarchy plugin update steelseries.keyboard`.
+
+### Upgrading from 0.1.0, or from msi-perkeyrgb
+
+Those rules grant both of the keyboard's interfaces. Everything keeps working with them, so nothing forces
+you to replace them. The panel checks for this and shows a **Narrow device access** card with the exact
+commands for your machine. Copy them, run them, and press **Check again**; the card is replaced by a line
+confirming that only the lighting controller is open to you. Besides replacing the rule, the commands
+reset the other interface's node (`sudo setfacl -b /dev/hidrawN && sudo chmod 0600 /dev/hidrawN`),
+because udev does not take back an ACL or a mode when a rule changes. A reboot does the same.
 
 ## Before your first write
 

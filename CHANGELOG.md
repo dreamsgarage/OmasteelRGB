@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2 — 2026-12-06
+
+From the marketplace review of 0.1.1.
+
+- Upgrading no longer leaves the broader access in place. Before 0.1.1 the udev rule granted both of the
+  KLC's interfaces, and msi-perkeyrgb's `99-msi-rgb.rules` does the same. With such a rule installed the
+  plugin worked, so the setup card never appeared. The bridge now counts only interface `00` as access, and
+  flags any other KLC node the user can still open and any rule in `/etc/udev/rules.d` that grants the KLC
+  without the interface limit. The panel then shows a "Narrow device access" card: the commands remove the
+  broad rules, install the current one, and take back the ACL and mode left on the other node (udev never
+  takes those back itself). "Check again" verifies the result. Lighting keeps working meanwhile.
+- The bridge opens the controller only after hidapi positively names interface `00` of `1038:1122` or
+  `1038:113a`. The fallback to opening by vendor and product id is gone: if interface `00` cannot be
+  identified, nothing is sent and the error says so.
+
 ## 0.1.1 — 2026-11-15
 
 - The udev rule grants only the KLC's vendor interface (USB interface `00`, the one that takes the colour

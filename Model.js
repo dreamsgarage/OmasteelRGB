@@ -77,13 +77,50 @@ function clamp(value, lo, hi) {
   return Math.max(lo, Math.min(hi, n))
 }
 
-function accessCommands(pluginDir) {
+function shellQuote(text) {
+  return "'" + String(text).replace(/'/g, "'\\''") + "'"
+}
+
+// The one-time setup, which also narrows access left by an older rule:
+// removes any rule that grants the KLC without limiting it to interface 00
+// (OmasteelRGB before 0.1.1, msi-perkeyrgb's 99-msi-rgb.rules), installs the
+// current rule, and takes back the ACL and mode an old rule left on the
+// keyboard's other interface. udev never takes those back itself when a rule
+// is replaced, so without the last step the node stays open until a reboot.
+function accessCommands(pluginDir, device) {
   var rule = String(pluginDir || ".") + "/udev/70-steelseries-klc.rules"
-  var quoted = "'" + rule.replace(/'/g, "'\\''") + "'"
-  return "sudo install -m644 -o root -g root " + quoted + " /etc/udev/rules.d/ && " +
-    "sudo rm -f /etc/udev/rules.d/99-msi-rgb.rules && " +
-    "sudo udevadm control --reload && " +
+  var remove = ["/etc/udev/rules.d/99-msi-rgb.rules"]
+  var broad = device && device.broad_rules ? device.broad_rules : []
+  for (var i = 0; i < broad.length; i++) {
+    var path = String(broad[i].path || "")
+    if (path && remove.indexOf(path) < 0) remove.push(path)
+  }
+  var parts = [
+    "sudo rm -f " + remove.map(shellQuote).join(" "),
+    "sudo install -m644 -o root -g root " + shellQuote(rule) + " /etc/udev/rules.d/",
+    "sudo udevadm control --reload",
     "sudo udevadm trigger --subsystem-match=hidraw --action=add"
+  ]
+  var exposed = device && device.exposed_nodes ? device.exposed_nodes : []
+  for (var j = 0; j < exposed.length; j++) {
+    var node = shellQuote(exposed[j])
+    parts.push("sudo setfacl -b " + node + " && sudo chmod 0600 " + node)
+  }
+  return parts.join(" && ")
+}
+
+// The lighting node (interface 00), for the verify line.
+function controlNode(device) {
+  var nodes = device && device.nodes ? device.nodes : []
+  for (var i = 0; i < nodes.length; i++) if (nodes[i].interface === 0) return String(nodes[i].path)
+  return ""
+}
+
+// "getfacl -p /dev/hidraw0 /dev/hidraw1": what the user runs to see it.
+function verifyCommand(device) {
+  var nodes = device && device.nodes ? device.nodes : []
+  if (!nodes.length) return ""
+  return "getfacl -p " + nodes.map(function (n) { return shellQuote(n.path) }).join(" ")
 }
 
 // Key names matching what the user has typed so far, exact prefix matches

@@ -151,14 +151,27 @@ def build_packets(hid_colors):
 
 
 def control_path(hid_module, product_id):
-    """The hidraw path of the KLC's vendor interface, or None if hidapi cannot say."""
+    """The hidraw path of the KLC's vendor interface.
+
+    Raises KLCError unless hidapi positively names interface 0 of this
+    vendor:product. There is deliberately no fallback to hid_open(vid, pid):
+    that opens whichever interface hidapi lists first, which can be the
+    Consumer Control input, and lighting reports must never go anywhere but
+    the vendor interface."""
     enumerate = getattr(hid_module, "enumerate", None)
     if enumerate is None:
-        return None
+        raise KLCError(
+            "this python-hidapi cannot enumerate devices, so the lighting "
+            "interface (interface 0) cannot be identified; nothing was sent")
     for info in enumerate(VENDOR_ID, product_id):
-        if info.get("interface_number") == CONTROL_INTERFACE:
-            return info.get("path")
-    return None
+        if (info.get("vendor_id", VENDOR_ID) == VENDOR_ID
+                and info.get("product_id", product_id) == product_id
+                and info.get("interface_number") == CONTROL_INTERFACE
+                and info.get("path")):
+            return info["path"]
+    raise KLCError(
+        "the keyboard's lighting interface (%04x:%04x, interface 0) was not "
+        "found; nothing was sent" % (VENDOR_ID, product_id))
 
 
 class KLCDevice:
@@ -189,11 +202,14 @@ class KLCDevice:
         self._sleep = sleep or time.sleep
         self._clock = clock or time.monotonic
         self._device = hid_module.device()
-        path = path or control_path(hid_module, product_id)
-        if path:
-            self._device.open_path(path)
-        else:
-            self._device.open(VENDOR_ID, product_id)
+        # Opened only by the path of interface 0. A caller-given path is
+        # accepted only if enumeration names it as interface 0 too.
+        control = control_path(hid_module, product_id)
+        if path is not None and path != control:
+            raise KLCError(
+                "refusing to open %r: it is not the keyboard's lighting "
+                "interface (%r)" % (path, control))
+        self._device.open_path(control)
 
     def _send(self, method, data, label):
         """Send one report, paced, and refuse to continue if the controller
