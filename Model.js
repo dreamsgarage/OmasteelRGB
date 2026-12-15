@@ -88,21 +88,36 @@ function deviceShortLabel(device) {
   return plainName(device.model) || deviceLabel(device)
 }
 
-// True for the kinds the bridge can write to.
-function drivable(device) {
-  return !!device && (device.kind === "klc" || device.kind === "apex3") && device.status !== "unsupported"
+// The kinds the bridge can write to: the laptop deck and the zone keyboards.
+var DRIVABLE_KINDS = ["klc", "apex3", "apex3tkl"]
+
+function drivableKind(kind) {
+  return DRIVABLE_KINDS.indexOf(String(kind || "")) >= 0
 }
 
-// "Zone 3" for 3; "" for anything that is not a zone number.
-function zoneName(number) {
+// True for a keyboard the bridge can write to.
+function drivable(device) {
+  return !!device && drivableKind(device.kind) && device.status !== "unsupported"
+}
+
+// How many zones a keyboard has; 0 for one that is lit key by key.
+function zoneCount(device) {
+  var n = device ? Math.floor(Number(device.zones)) : 0
+  return isFinite(n) && n > 0 && n <= 32 ? n : 0
+}
+
+// "Zone 3" for 3; "" for anything that is not one of the keyboard's zones.
+// `count` is how many it has, ten when not given.
+function zoneName(number, count) {
+  var limit = count === undefined || count === null ? 10 : Math.floor(Number(count))
   var n = Math.floor(Number(number))
-  if (!isFinite(n) || n < 1 || n > 10 || String(number).trim() === "") return ""
+  if (!isFinite(n) || !isFinite(limit) || n < 1 || n > limit || String(number).trim() === "") return ""
   return "Zone " + n
 }
 
-// "Zone 3: F3 F4, 4 5 6, ..." from the layout's notes.
-function zoneTooltip(notes, number) {
-  var name = zoneName(number)
+// "Zone 3: around F3 F4, 4 5 6, ..." from the layout's notes.
+function zoneTooltip(notes, number, count) {
+  var name = zoneName(number, count)
   if (!name) return ""
   var keys = notes && notes[name] ? String(notes[name]) : ""
   return keys ? name + ": around " + keys : name
@@ -121,7 +136,8 @@ function shellQuote(text) {
 // The udev rule each kind of keyboard needs, by its file name in udev/.
 var RULE_FILES = {
   klc: "70-steelseries-klc.rules",
-  apex3: "70-steelseries-apex3.rules"
+  apex3: "70-steelseries-apex3.rules",
+  apex3tkl: "70-steelseries-apex3tkl.rules"
 }
 
 // The only files the setup commands delete: fixed, known names. A path found
@@ -132,11 +148,13 @@ var RULE_FILES = {
 // The plugin's own rule files are replaced by `install`, never removed.
 var LEGACY_RULES = {
   klc: ["/etc/udev/rules.d/99-msi-rgb.rules"],
-  apex3: []
+  apex3: [],
+  apex3tkl: []
 }
 
 function ruleKind(device) {
-  return device && device.kind === "apex3" ? "apex3" : "klc"
+  var kind = device ? String(device.kind || "") : ""
+  return RULE_FILES.hasOwnProperty(kind) ? kind : "klc"
 }
 
 // The one-time setup, which also narrows access left by an older rule:

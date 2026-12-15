@@ -1,7 +1,7 @@
 # OmasteelRGB
 
-RGB for SteelSeries keyboards, from the Omarchy bar: the MSI laptop deck key by key, and the Apex 3 in its
-ten zones.
+RGB for SteelSeries keyboards, from the Omarchy bar: the MSI laptop deck key by key, the Apex 3 in its ten
+zones, and the Apex 3 TKL in its eight (untested).
 
 ![OmasteelRGB panel](preview.png)
 
@@ -18,12 +18,14 @@ Plugin id `steelseries.keyboard`. MIT licensed.
 
 ## Compatibility
 
-Two keyboards are driven. Any other SteelSeries Apex keyboard is named in the panel as "not supported yet".
+Three keyboards are driven, one of them untested. Any other SteelSeries Apex keyboard is named in the panel
+as "not supported yet".
 
 | Keyboard | USB id | Lighting | Status |
 |---|---|---|---|
 | MSI laptop deck (SteelSeries KLC) | `1038:1122`, `1038:113a` | Per key | Tested on a GS75 Stealth 8SF; models below |
 | SteelSeries Apex 3, full size | `1038:161a` | Ten zones | Tested on firmware 0.28 |
+| SteelSeries Apex 3 TKL | `1038:1622` | Eight zones | **Untested.** Built from published descriptions; see below |
 
 ### MSI laptop deck
 
@@ -54,9 +56,29 @@ The keyboard shows a colour the moment it is sent and forgets it at the next unp
 plugin stores the look in the keyboard a few seconds after your last change, so it comes back at boot and
 on any other machine with nothing running. Storing replaces the look the keyboard held before.
 
-Not driven: the Apex 3 TKL (`1038:1622`, eight zones, different packets, no onboard memory), and the Apex 5,
-7, 9, Pro and M750, which light each key and speak another protocol. Nobody here has one to test on, and
-this plugin only sends packets it has validated on hardware. The panel names them and says so.
+### SteelSeries Apex 3 TKL (untested)
+
+Nobody working on this plugin has an Apex 3 TKL. It is driven from what other projects publish about it:
+the colour packet from [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) and
+[PCBscanner/RGB_controller](https://github.com/PCBscanner/RGB_controller), and the lighting interface and
+its report sizes from [gorkemgun/apex-3-tkl](https://github.com/gorkemgun/apex-3-tkl). The panel says
+"Untested" while one is connected. **If you have this keyboard, an issue saying whether the colours land
+where they should is the most useful thing you can send.**
+
+What is different from the full-size Apex 3:
+
+- Eight zones. Which keys sit over which zone is not known here, so there are no groups and no key lists in
+  the tooltips: the targets are the board and zones 1 to 8.
+- **It keeps no look by itself.** It has no onboard memory for colours: after a restart, a replug or a
+  resume its own rainbow is back. Nothing in the keyboard is ever replaced, so there is no confirmation
+  before the first write. To get your look back, middle-click the bar icon, or run
+  `omarchy-shell steelseries.keyboard restore`. The plugin does not send it by itself at login.
+- Its lighting interface is USB interface `01`. Before the panel asks for access it reads that interface's
+  report descriptor, which needs no privileges, and checks that it is vendor-only with a 64-byte output
+  report. On a keyboard where it is anything else the panel says "not supported" and asks for nothing.
+
+Not driven: the Apex 5, 7, 9, Pro and M750, which light each key and speak another protocol. The panel
+names them and says so.
 
 If you want one colour across the board with theme sync, the marketplace already lists
 [Keyboard RGB](https://github.com/bruno-g-soares/omarchy-keyboard-rgb) for the same controller. OmasteelRGB
@@ -67,7 +89,7 @@ is for the many-colours case.
 - Omarchy 4 (Quattro).
 - Python 3. Nothing is downloaded at install or runtime.
 - For the MSI laptop deck only, the `python-hidapi` package: `omarchy pkg add python-hidapi`. The Apex 3
-  needs nothing beyond Python's standard library.
+  and the Apex 3 TKL need nothing beyond Python's standard library.
 
 ## Install
 
@@ -96,13 +118,15 @@ sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=hidraw --action=add
 ```
 
+For the Apex 3 TKL the file is `70-steelseries-apex3tkl.rules`, with the same three commands.
+
 Each rule uses `TAG+="uaccess"` with `MODE="0660"`; the comments in the rule files explain why both matter.
 Each grants only the keyboard's lighting interface: USB interface `00` on the laptop deck, `03` on the
-Apex 3. The laptop deck's other interface carries media and hotkey input. The Apex 3's other three carry
+Apex 3, `01` on the Apex 3 TKL. The laptop deck's other interface carries media and hotkey input. The Apex 3's other three carry
 its keystrokes and media keys. They all stay root-only, and the plugin never opens them.
 
 Check it with `getfacl -p /dev/hidraw*`: your user should appear on exactly one node of the keyboard, the
-one whose `udevadm info` shows `ID_USB_INTERFACE_NUM=00` (laptop deck) or `03` (Apex 3).
+one whose `udevadm info` shows `ID_USB_INTERFACE_NUM=00` (laptop deck), `03` (Apex 3) or `01` (Apex 3 TKL).
 
 The only file these commands ever delete is `99-msi-rgb.rules`, by its fixed name. If some other rule file
 also opens more of the keyboard than its lighting interface (OpenRGB's packaged rule does, for the
@@ -159,10 +183,10 @@ omarchy-shell steelseries.keyboard preset gs75-custom
 omarchy-shell steelseries.keyboard setBase "#4a5cff"
 omarchy-shell steelseries.keyboard setGroup arrows "#ff2a2a"
 omarchy-shell steelseries.keyboard setKey Esc "#ff2a2a"
-omarchy-shell steelseries.keyboard setZone 3 "#ff2a2a"   # Apex 3: zones 1-10, 1 at the left edge
+omarchy-shell steelseries.keyboard setZone 3 "#ff2a2a"   # Apex 3: zones 1-10; TKL: 1-8; 1 at the left edge
 omarchy-shell steelseries.keyboard preset apex3-daily
 omarchy-shell steelseries.keyboard setGroup navigation "#ff2a2a"
-omarchy-shell steelseries.keyboard device apex3      # with two keyboards: klc, apex3 or auto
+omarchy-shell steelseries.keyboard device apex3      # with two keyboards: klc, apex3, apex3tkl or auto
 omarchy-shell steelseries.keyboard setModel GS66     # or: auto
 omarchy-shell steelseries.keyboard models
 ```
@@ -171,13 +195,17 @@ IPC writes skip the panel confirmation; a script is explicit.
 
 ## Safety
 
-- Only packets validated on hardware are sent. On the laptop deck: steady colours (`0x0e`) and commit
-  (`0x09`); its hardware effects (`0x0b`) are deliberately not implemented, because a malformed effect
-  packet bricked a backlight in the upstream project. On the Apex 3: zone colours (`0x0b`) and the store
-  pair (`0x06`, `0x09`). No effects, no brightness, and no way to hand the driver raw bytes.
-- The Apex 3's lighting interface is identified by USB id, interface number and report descriptor, and the
-  open file is asked for its ids and descriptor again before anything is sent. The interfaces that carry
-  keystrokes are never opened.
+- On the laptop deck and the Apex 3, only packets validated on hardware are sent. On the laptop deck:
+  steady colours (`0x0e`) and commit (`0x09`); its hardware effects (`0x0b`) are deliberately not
+  implemented, because a malformed effect packet bricked a backlight in the upstream project. On the
+  Apex 3: zone colours (`0x0b`) and the store pair (`0x06`, `0x09`).
+- The Apex 3 TKL is the exception, and the panel says so: its one packet, zone colours (`0x21`), is the one
+  OpenRGB has sent to that keyboard since 2022, but this plugin has not been run against one. Its rainbow
+  (`0x22`) and brightness (`0x23`) packets are not implemented.
+- For every keyboard: no effects, no brightness, no feature reports, and no way to hand a driver raw bytes.
+- A zone keyboard's lighting interface is identified by USB id, interface number and report descriptor
+  (vendor pages only, the expected output report size), and the open file is asked for its ids and
+  descriptor again before anything is sent. The interfaces that carry keystrokes are never opened.
 - Each store writes the Apex 3's flash memory, so a burst of changes costs one store, not one per change.
 - Reports are paced the way msi-perkeyrgb does it, and every return value is checked, so a report the
   controller drops is an error in the panel rather than a half-lit board.
@@ -195,7 +223,8 @@ That deletes the plugin folder and its bar entry. The keyboard keeps whatever ma
 controller stores it in onboard memory. Optional clean-up:
 
 ```bash
-sudo rm -f /etc/udev/rules.d/70-steelseries-klc.rules /etc/udev/rules.d/70-steelseries-apex3.rules   # the device rules
+sudo rm -f /etc/udev/rules.d/70-steelseries-klc.rules /etc/udev/rules.d/70-steelseries-apex3.rules \
+           /etc/udev/rules.d/70-steelseries-apex3tkl.rules                                              # the device rules
 sudo udevadm control --reload
 rm -rf ~/.local/state/omarchy/steelseries-keyboard                                       # saved maps and choices
 ```
@@ -210,7 +239,7 @@ rm -rf ~/.local/state/omarchy/steelseries-keyboard                              
 | `Model.js` | Pure helpers: hex validation, palette, labels, the udev install commands |
 | `bridge/` | Python: device and machine detection, keymaps, colour model, the KLC and Apex 3 drivers, snapshot, JSON IPC |
 | `keymaps/` | Per-model key names, X11 to HID translation and groups. Data, not code; a map can `extends` another |
-| `layouts/` | The same for keyboards known by their USB id: the Apex 3's ten zones and three groups |
+| `layouts/` | The same for keyboards known by their USB id: the Apex 3's ten zones and three groups, the TKL's eight zones |
 | `presets/` | Shipped colour maps, listed in the panel for the keyboard they belong to |
 | `udev/` | The hidraw access rules, one per keyboard |
 | `tests/` | `python3 -m pytest`; nothing here opens the keyboard |
@@ -223,7 +252,8 @@ kill on its own.
 
 The Apex 3 takes 32-byte reports on its vendor interface: `0B 00` and ten RGB triplets for the zones, then
 `06 00 08` and `09` to store the look. The driver writes them to the hidraw node with the standard library
-alone. The bytes are tested against the frames sent to the reference keyboard.
+alone. The bytes are tested against the frames sent to the reference keyboard. The Apex 3 TKL takes one
+64-byte report, `21 FF` and eight RGB triplets, and has nothing to store.
 
 ## Development
 
@@ -248,4 +278,6 @@ MIT, see [LICENSE](LICENSE). The KLC protocol, keymaps and packet layout come fr
 [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB)'s SteelSeries Apex 3 controller (Edbgon) and by
 [MasterKeys](https://github.com/I-MnM-I/MasterKeys) (MIT, imnmi), whose key-to-zone table the zone tooltips
 follow. No code is taken from either; the driver was written from those descriptions and checked on a
-keyboard.
+keyboard. The Apex 3 TKL's packet is described by OpenRGB's eight-zone controller (Chris M, Paul K. Gerke)
+and [PCBscanner/RGB_controller](https://github.com/PCBscanner/RGB_controller) (MIT); its interface and
+report sizes by [gorkemgun/apex-3-tkl](https://github.com/gorkemgun/apex-3-tkl) (MIT).

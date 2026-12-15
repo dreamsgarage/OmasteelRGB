@@ -86,6 +86,20 @@ def test_the_klc_setup_is_what_it_was_for_a_clean_machine():
         " && sudo udevadm trigger --subsystem-match=hidraw --action=add")
 
 
+def test_the_tkl_setup_installs_its_own_rule_and_removes_nothing():
+    commands = call("accessCommands", "/plugin", {"kind": "apex3tkl", "exposed_nodes": []})
+    assert "rm " not in commands
+    assert commands.startswith(
+        "sudo install -m644 -o root -g root '/plugin/udev/70-steelseries-apex3tkl.rules' /etc/udev/rules.d/")
+
+
+@pytest.mark.parametrize("kind", ["apex", "unknown", "", "__proto__", "constructor", "toString"])
+def test_an_unknown_kind_falls_back_to_the_laptop_decks_rule(kind):
+    commands = call("accessCommands", "/plugin", {"kind": kind})
+    assert "'/plugin/udev/70-steelseries-klc.rules'" in commands
+    assert "undefined" not in commands
+
+
 def test_with_no_device_the_commands_are_the_laptop_decks():
     assert "70-steelseries-klc.rules" in call("accessCommands", "/plugin", None)
 
@@ -120,6 +134,8 @@ def test_foreign_rules_are_shown_with_their_line():
     ({"kind": "klc", "status": "ready"}, True),
     ({"kind": "apex3", "status": "needs-access"}, True),
     ({"kind": "apex3", "status": "unsupported"}, False),
+    ({"kind": "apex3tkl", "status": "ready"}, True),
+    ({"kind": "apex3tkl", "status": "unsupported"}, False),
     ({"kind": "apex", "status": "unsupported"}, False),
     ({"kind": "unknown"}, False),
     (None, False),
@@ -134,6 +150,22 @@ def test_drivable(device, expected):
 ])
 def test_zone_names(value, name):
     assert call("zoneName", value) == name
+
+
+@pytest.mark.parametrize("value, count, name", [
+    (8, 8, "Zone 8"), (9, 8, ""), (10, 8, ""), ("0", 8, ""), (1, 8, "Zone 1"),
+    (10, 10, "Zone 10"), (3, 0, ""), (3, "x", ""), (3, None, "Zone 3"),
+])
+def test_zone_names_stop_at_the_keyboards_own_count(value, count, name):
+    assert call("zoneName", value, count) == name
+
+
+@pytest.mark.parametrize("device, count", [
+    ({"zones": 10}, 10), ({"zones": 8}, 8), ({"zones": "8"}, 8), ({}, 0), (None, 0),
+    ({"zones": 0}, 0), ({"zones": -3}, 0), ({"zones": 5000}, 0), ({"zones": "many"}, 0),
+])
+def test_zone_count_is_a_small_whole_number_or_nothing(device, count):
+    assert call("zoneCount", device) == count
 
 
 def test_zone_tooltip_names_the_keys_around_the_band():

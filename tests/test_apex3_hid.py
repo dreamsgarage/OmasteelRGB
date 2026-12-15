@@ -20,6 +20,12 @@ MEDIA = bytes.fromhex(
     "7508950281060938158025 7f750895018106c0c0".replace(" ", ""))
 LIGHTING = bytes.fromhex(
     "06c0ff0901a10106c1ff150026ff00750809f09520810209f19520910209f29602 02b102c0".replace(" ", ""))
+# Interface 1 of an Apex 3 TKL on firmware 3.0.4, as gorkemgun/apex-3-tkl
+# (MIT) records it. Not read from a keyboard by this project.
+TKL_LIGHTING = bytes.fromhex(
+    "06 c0 ff 09 01 a1 01 06 c1 ff 15 00 26 ff 00 75 08 "
+    "09 f0 95 40 81 02 09 f1 95 40 91 02 09 f2 96 00 01 b1 02 c0".replace(" ", ""))
+TKL = apex3_hid.APEX3_TKL
 
 RED, VIOLET = (0xFF, 0x2A, 0x2A), (0x4A, 0x5C, 0xFF)
 DAILY = [RED] + [VIOLET] * 6 + [RED, VIOLET, RED]
@@ -120,7 +126,8 @@ def test_only_colour_and_store_packets_can_be_built():
 
 def test_the_lighting_descriptor_is_read_correctly():
     assert apex3_hid.describe(LIGHTING) == {
-        "usage_page": 0xFFC0, "numbered": False, "input": 32, "output": 32, "feature": 514}
+        "usage_page": 0xFFC0, "pages": [0xFFC0], "numbered": False,
+        "input": 32, "output": 32, "feature": 514}
 
 
 def test_only_the_vendor_interface_is_the_lighting_interface():
@@ -131,9 +138,10 @@ def test_only_the_vendor_interface_is_the_lighting_interface():
 
 def test_typing_interfaces_are_recognised_as_such():
     assert apex3_hid.describe(BOOT_KEYBOARD)["usage_page"] == 0x01
-    assert apex3_hid.describe(SECOND_KEYBOARD) == {
-        "usage_page": 0x01, "numbered": False, "input": 32, "output": 0, "feature": 0}
     media = apex3_hid.describe(MEDIA)
+    assert apex3_hid.describe(SECOND_KEYBOARD) == {
+        "usage_page": 0x01, "pages": [0x01], "numbered": False, "input": 32, "output": 0, "feature": 0}
+    assert media["pages"] == [0x0C, 0x01], "Consumer Control, then a mouse collection"
     assert media["usage_page"] == 0x0C and media["numbered"] is True
 
 
@@ -274,3 +282,96 @@ def test_close_is_safe_to_repeat_and_a_closed_device_sends_nothing():
     with pytest.raises(apex3_hid.Apex3Error, match="not open"):
         dev.apply(DAILY)
     assert io.written == []
+
+
+# -- the Apex 3 TKL: eight zones, other packets, untested ---------------------
+
+def test_the_two_keyboards_are_told_apart_by_product_id():
+    assert apex3_hid.for_product(0x161A) is apex3_hid.APEX3
+    assert apex3_hid.for_product(0x1622) is TKL
+    assert apex3_hid.for_product(0x1612) is None, "an Apex 7 is neither"
+    assert apex3_hid.APEX3.tested is True and TKL.tested is False
+    assert apex3_hid.APEX3.stores is True and TKL.stores is False
+
+
+def test_tkl_colour_report_is_the_published_one():
+    """21 FF, eight RGB triplets, padded to the 64-byte output report: what
+    OpenRGB's SteelSeriesApex8ZoneController and PCBscanner/RGB_controller send."""
+    colors = [(0xFF, 0, 0)] * 2 + [(0, 0xFF, 0)] * 4 + [(0, 0, 0xFF)] * 2
+    report = apex3_hid.build_colors_report(colors, TKL)
+    assert len(report) == 65
+    assert report[0] == 0x00, "hidraw report number: this interface is unnumbered"
+    assert report[1:3] == bytes([0x21, 0xFF])
+    assert report[3:27] == bytes([0xFF, 0, 0] * 2 + [0, 0xFF, 0] * 4 + [0, 0, 0xFF] * 2)
+    assert report[27:] == bytes(38)
+
+
+def test_tkl_takes_eight_colours_and_the_apex_3_ten():
+    with pytest.raises(apex3_hid.Apex3Error, match="8 zones, got 10"):
+        apex3_hid.build_colors_report([(0, 0, 0)] * 10, TKL)
+    with pytest.raises(apex3_hid.Apex3Error, match="10 zones, got 8"):
+        apex3_hid.build_colors_report([(0, 0, 0)] * 8)
+
+
+def test_tkl_has_nothing_to_store():
+    assert apex3_hid.build_store_reports(TKL) == []
+    io = FakeIO(product=0x1622, descriptor=TKL_LIGHTING)
+    with apex3_hid.Apex3Device("/dev/hidraw3", io=io, sleep=lambda s: None, keyboard=TKL) as dev:
+        with pytest.raises(apex3_hid.Apex3Error, match="no onboard memory"):
+            dev.store()
+    assert io.written == []
+
+
+def test_the_only_packets_the_module_can_build():
+    """Three opcodes for the Apex 3, one for the TKL. The TKL's rainbow (22)
+    and brightness (23) packets and every configuration request stay out."""
+    heads = {apex3_hid.build_colors_report([(0, 0, 0)] * 10)[1]}
+    heads |= {report[1] for report in apex3_hid.build_store_reports()}
+    heads |= {apex3_hid.build_colors_report([(0, 0, 0)] * 8, TKL)[1]}
+    assert heads == {0x0B, 0x06, 0x09, 0x21}
+
+
+def test_each_keyboard_accepts_only_its_own_lighting_descriptor():
+    assert apex3_hid.describe(TKL_LIGHTING) == {
+        "usage_page": 0xFFC0, "pages": [0xFFC0], "numbered": False,
+        "input": 64, "output": 64, "feature": 256}
+    assert apex3_hid.is_lighting_descriptor(TKL_LIGHTING, TKL)
+    assert not apex3_hid.is_lighting_descriptor(TKL_LIGHTING)
+    assert not apex3_hid.is_lighting_descriptor(LIGHTING, TKL)
+
+
+def test_an_interface_that_also_carries_input_is_never_a_lighting_interface():
+    """A vendor collection followed by a keyboard or media collection: opening
+    that node would mean opening keystrokes."""
+    mixed = TKL_LIGHTING + bytes.fromhex("05010906a101c0")
+    assert apex3_hid.describe(mixed)["pages"] == [0xFFC0, 0x01]
+    assert not apex3_hid.is_lighting_descriptor(mixed, TKL)
+    mixed = LIGHTING + bytes.fromhex("050c0901a101c0")
+    assert not apex3_hid.is_lighting_descriptor(mixed)
+
+
+def test_tkl_apply_sends_one_report_to_its_own_node():
+    io, sleeps = FakeIO(product=0x1622, descriptor=TKL_LIGHTING), []
+    with apex3_hid.Apex3Device("/dev/hidraw3", io=io, sleep=sleeps.append, keyboard=TKL) as dev:
+        assert dev.apply([(1, 2, 3)] * 8) == 1
+    assert io.written == [apex3_hid.build_colors_report([(1, 2, 3)] * 8, TKL)]
+    assert sleeps == [apex3_hid.REPORT_DELAY]
+
+
+@pytest.mark.parametrize("product, descriptor, keyboard", [
+    (0x161A, LIGHTING, TKL),                 # an Apex 3 where a TKL was expected
+    (0x1622, TKL_LIGHTING, apex3_hid.APEX3),  # and the other way round
+    (0x1622, LIGHTING, TKL),                 # the right id with the wrong interface
+    (0x1622, BOOT_KEYBOARD, TKL),
+])
+def test_a_mismatched_keyboard_gets_nothing(product, descriptor, keyboard):
+    io = FakeIO(product=product, descriptor=descriptor)
+    with pytest.raises(apex3_hid.Apex3Error, match="nothing was sent"):
+        apex3_hid.Apex3Device("/dev/hidraw3", io=io, sleep=lambda s: None, keyboard=keyboard)
+    assert io.written == [] and io.closed == [7]
+
+
+def test_a_locked_tkl_names_its_own_rule():
+    io = FakeIO(open_error=PermissionError(13, "Permission denied"))
+    with pytest.raises(apex3_hid.Apex3Error, match="70-steelseries-apex3tkl.rules"):
+        apex3_hid.Apex3Device("/dev/hidraw3", io=io, keyboard=TKL)

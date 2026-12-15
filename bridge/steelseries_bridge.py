@@ -11,7 +11,7 @@ Protocol - one request per line, one response per line:
     {"cmd": "apply",     "profile": {...}}
     {"cmd": "set_base",  "color": "#4a5cff"}
     {"cmd": "set_group", "group": "arrows", "color": "#ff2a2a"}
-    {"cmd": "set_key",   "key": "Esc", "color": "#ff2a2a"}       or "Zone 3" on an Apex 3
+    {"cmd": "set_key",   "key": "Esc", "color": "#ff2a2a"}       or "Zone 3" on a zone keyboard
     {"cmd": "off"}
     {"cmd": "restore"}
     {"cmd": "store"}                           Apex 3: keep the look after an unplug
@@ -23,10 +23,11 @@ Protocol - one request per line, one response per line:
 
 Every response carries "ok". Failures carry "error" and never raise.
 
-Two kinds of keyboard are driven: the MSI laptop deck (kind "klc", per key)
-and the Apex 3 (kind "apex3", ten zones). Commands act on the active one: the
-keyboard chosen with set_device if it is connected, else the first one found,
-the laptop deck before an external keyboard.
+Three kinds of keyboard are driven: the MSI laptop deck (kind "klc", per key),
+the Apex 3 (kind "apex3", ten zones) and the Apex 3 TKL (kind "apex3tkl",
+eight zones, untested, keeps no look by itself). Commands act on the active
+one: the keyboard chosen with set_device if it is connected, else the first
+one found, the laptop deck before an external keyboard.
 
 Validation lives here, not only in QML: the bridge is the last line of defence
 before a report reaches a firmware controller.
@@ -53,8 +54,9 @@ LAYOUT_DIR = os.path.join(ROOT, "layouts")
 PROFILE_FIELDS = ("base", "groups", "keys")
 # Base fill for a first edit when no preset is flagged "default".
 DEFAULT_BASE = "#4a5cff"
-# The kinds detect.scan() reports that this bridge can write to.
-DRIVABLE = ("klc", "apex3")
+# The kinds detect.scan() reports that this bridge can write to: the laptop
+# deck and the zone keyboards bridge/apex3_hid.py knows.
+DRIVABLE = ("klc",) + tuple(apex3_hid.KEYBOARDS)
 BLACK = (0, 0, 0)
 
 
@@ -135,24 +137,30 @@ class Bridge:
         return self._layouts[kind]
 
     @staticmethod
-    def zone_colors(colors, layout):
-        """{zone name: rgb} -> ten rgb in packet order. A zone nothing sets is black."""
-        zones = [BLACK] * apex3_hid.ZONES
+    def zone_keyboard(device):
+        """What apex3_hid knows about a zone keyboard, or None for the laptop deck."""
+        return apex3_hid.KEYBOARDS.get((device or {}).get("kind"))
+
+    @staticmethod
+    def zone_colors(colors, layout, count=apex3_hid.ZONES):
+        """{zone name: rgb} -> one rgb per zone in packet order. A zone
+        nothing sets is black."""
+        zones = [BLACK] * count
         for name, rgb in colors.items():
             index = layout.hid_for(name)
-            if isinstance(index, int) and 0 <= index < apex3_hid.ZONES:
+            if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < count:
                 zones[index] = tuple(rgb)
         return zones
 
-    def resolved_zones(self, profile, layout):
-        """The ten colours a stored profile resolves to, as hex, or None."""
+    def resolved_zones(self, profile, layout, count=apex3_hid.ZONES):
+        """The colours a stored profile resolves to, one hex per zone, or None."""
         if not profile:
             return None
         try:
             colors = model.resolve(profile, layout)
         except (model.ProfileError, keymap_mod.KeymapError):
             return None
-        return [model.format_color(rgb) for rgb in self.zone_colors(colors, layout)]
+        return [model.format_color(rgb) for rgb in self.zone_colors(colors, layout, count)]
 
     def current_profile(self, kind=None):
         """The stored layer stack, dropping fields this version no longer
@@ -168,9 +176,10 @@ class Bridge:
         device = device or self.ready(self.active())
         km = self.layout(device)
         colors = model.resolve(profile, km)
-        if self.kind(device) == "apex3":
-            with apex3_hid.Apex3Device(device.get("control_node")) as dev:
-                reports = dev.apply(self.zone_colors(colors, km))
+        zoned = self.zone_keyboard(device)
+        if zoned is not None:
+            with apex3_hid.Apex3Device(device.get("control_node"), keyboard=zoned) as dev:
+                reports = dev.apply(self.zone_colors(colors, km, zoned.zones))
             return {"keys": len(colors), "reports": reports}
         hid_colors = model.to_hid_map(colors, km)
         if not hid_colors:
@@ -343,9 +352,10 @@ class Bridge:
         # The model is a property of the laptop deck: its product id is shared
         # across MSI designs. A USB keyboard's layout follows from its id.
         info = self.selection() if kind == "klc" else None
+        zoned = self.zone_keyboard(active)
         resolved = None
-        if kind == "apex3" and stored:
-            resolved = self.resolved_zones(stored["profile"], self.layout(active))
+        if zoned is not None and stored:
+            resolved = self.resolved_zones(stored["profile"], self.layout(active), zoned.zones)
         return {
             "devices": devices,
             "active": active["id"] if active else None,
@@ -355,7 +365,7 @@ class Bridge:
             "modelMessage": self.model_message(info, machine) if info else None,
             "hasSnapshot": stored is not None,
             "profile": stored["profile"] if stored else None,
-            # The ten colours the stored profile resolves to, on a zone keyboard.
+            # The colours the stored profile resolves to, one per zone, on a zone keyboard.
             "resolved": resolved,
             "snapshotPath": snapshot.path(kind),
             "canRestore": stored is not None,
@@ -428,10 +438,11 @@ class Bridge:
     def cmd_off(self, _req):
         """Black the board without destroying the stored profile, so restore works."""
         device = self.ready(self.active())
-        if self.kind(device) == "apex3":
-            with apex3_hid.Apex3Device(device.get("control_node")) as dev:
-                reports = dev.apply([BLACK] * apex3_hid.ZONES)
-            return {"keys": apex3_hid.ZONES, "reports": reports, "off": True}
+        zoned = self.zone_keyboard(device)
+        if zoned is not None:
+            with apex3_hid.Apex3Device(device.get("control_node"), keyboard=zoned) as dev:
+                reports = dev.apply([BLACK] * zoned.zones)
+            return {"keys": zoned.zones, "reports": reports, "off": True}
         km = self.keymap()
         hid_colors = model.to_hid_map(model.blackout(km), km)
         with klc_hid.KLCDevice(product_id=device["product_id"]) as dev:
@@ -453,13 +464,15 @@ class Bridge:
 
         Only the Apex 3 needs it: its colours are sent live and stored
         separately, so a burst of edits costs one write to its flash memory.
-        The KLC stores on every write, so there this answers without sending.
+        The KLC stores on every write and the Apex 3 TKL has no onboard
+        memory, so for those this answers without sending anything.
         """
         active = self.active()
-        if self.kind(active) != "apex3":
+        zoned = self.zone_keyboard(active)
+        if zoned is None or not zoned.stores:
             return {"stored": False}
         device = self.ready(active)
-        with apex3_hid.Apex3Device(device.get("control_node")) as dev:
+        with apex3_hid.Apex3Device(device.get("control_node"), keyboard=zoned) as dev:
             reports = dev.store()
         return {"stored": True, "reports": reports}
 

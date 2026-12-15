@@ -24,8 +24,17 @@ Item {
   readonly property bool hasDevice: device !== null
   readonly property string kind: device ? String(device.kind || "") : ""
   readonly property bool supported: Model.drivable(device)
-  // Ten vertical bands instead of keys: the Apex 3.
-  readonly property bool zoned: supported && kind === "apex3"
+  // Vertical bands instead of keys: ten on the Apex 3, eight on the TKL.
+  readonly property int zoneCount: supported ? Model.zoneCount(device) : 0
+  readonly property bool zoned: zoneCount > 0
+  // The keyboard keeps a look by itself once it is written (laptop deck) or
+  // stored (Apex 3). The Apex 3 TKL does not: an unplug or a resume brings
+  // its own rainbow back, and nothing in it is ever replaced.
+  readonly property bool keepsLook: supported && (!zoned || device.stores === true)
+  // Stores separately from showing: the Apex 3.
+  readonly property bool stores: zoned && device.stores === true
+  // Built from published descriptions; never run against this keyboard.
+  readonly property bool untested: supported && device.tested === false
   readonly property bool accessible: supported && device.accessible === true
   readonly property bool needsAccess: supported && device.status === "needs-access"
   // An older, broader rule still lets this user open more than the lighting
@@ -46,7 +55,7 @@ Item {
   // with, as {id, name}, or null when no preset is flagged default.
   property var startingFrom: null
   readonly property string baseColor: profile && profile.base ? String(profile.base) : ""
-  // On a zone keyboard, the ten colours the stored profile resolves to.
+  // On a zone keyboard, the colours the stored profile resolves to, one per zone.
   property var resolved: []
   // The controller cannot be read back. The board boots lit, and only an
   // `off` this plugin sent turns this false. Kept per keyboard.
@@ -156,7 +165,7 @@ Item {
     for (var i = 0; i < devices.length; i++) {
       var d = devices[i]
       if (!d) continue
-      if (d.kind === "klc" || d.kind === "apex3") {
+      if (Model.drivableKind(d.kind)) {
         if (Model.drivable(d)) list.push(d)
         if (!chosen && r.active && d.id === r.active && Model.drivable(d)) chosen = d
         if (!named) named = d
@@ -214,7 +223,7 @@ Item {
   }
 
   // With two keyboards connected, choose which one the panel and the IPC
-  // drive: a kind ("klc", "apex3"), an id ("1038:161a") or "auto".
+  // drive: a kind ("klc", "apex3", "apex3tkl"), an id ("1038:161a") or "auto".
   function setDevice(id) {
     storeNow()
     send({ cmd: "set_device", device: id }, function(r) { if (r.ok) root.refresh() })
@@ -241,7 +250,7 @@ Item {
     send(request, function(r) {
       if (!r.ok) return
       if (onOk) onOk(r)
-      if (root.zoned) {
+      if (root.stores) {
         root._storePending = true
         storeTimer.restart()
       }

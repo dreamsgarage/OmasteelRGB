@@ -1,0 +1,21 @@
+{
+  "id": "apex3tkl-aurora",
+  "name": "Aurora",
+  "device": "apex3tkl",
+  "description": "A steady gradient across the eight zones, violet on the left through blue and cyan to green on the right.",
+  "hardware": {
+    "model": "Apex 3 TKL",
+    "usb": "1038:1622"
+  },
+  "base": "#4a5cff",
+  "keys": {
+    "Zone 1": "#7a2aff",
+    "Zone 2": "#4a5cff",
+    "Zone 3": "#2a86ff",
+    "Zone 4": "#2ab4ff",
+    "Zone 5": "#2ad8ff",
+    "Zone 6": "#2affd0",
+    "Zone 7": "#2aff9a",
+    "Zone 8": "#2aff5a"
+  }
+}

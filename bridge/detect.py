@@ -18,12 +18,14 @@ VENDOR_STEELSERIES = 0x1038
 
 KLC_PRODUCT_IDS = {0x1122: "KLC", 0x113A: "KLC"}
 
-# The Apex 3 (ten zones) is driven natively by bridge/apex3_hid.py.
-APEX3_PRODUCT_IDS = apex3_hid.PRODUCT_IDS
+# The Apex 3 (ten zones) and the Apex 3 TKL (eight) are driven natively by
+# bridge/apex3_hid.py, which holds what differs between them.
+APEX3_PRODUCT_IDS = apex3_hid.APEX3.product_ids
+APEX3_TKL_PRODUCT_IDS = apex3_hid.APEX3_TKL.product_ids
 
-# Apex family, per OpenRGB's SteelSeriesDevices.h. Apart from the Apex 3 these
-# are not driven; they are reported so the panel can name the keyboard and say
-# so, instead of claiming there is none.
+# Apex family, per OpenRGB's SteelSeriesDevices.h. Apart from the two Apex 3
+# keyboards these are not driven; they are reported so the panel can name the
+# keyboard and say so, instead of claiming there is none.
 APEX_PRODUCT_IDS = {
     0x161A: "Apex 3", 0x1622: "Apex 3 TKL", 0x161C: "Apex 5",
     0x1612: "Apex 7", 0x1618: "Apex 7 TKL", 0x1634: "Apex 9 TKL",
@@ -139,7 +141,9 @@ def _node_open_to_user(node):
 # The KLC's lighting interface. Interface 1 is a Consumer Control input.
 KLC_CONTROL_INTERFACE = 0
 # The Apex 3's. Interfaces 0 and 1 carry keystrokes, 2 the media keys.
-APEX3_CONTROL_INTERFACE = apex3_hid.CONTROL_INTERFACE
+APEX3_CONTROL_INTERFACE = apex3_hid.APEX3.interface
+# The Apex 3 TKL's.
+APEX3_TKL_CONTROL_INTERFACE = apex3_hid.APEX3_TKL.interface
 
 # Where udev reads rules from. A package's rules live in /usr/lib; they are
 # scanned so the panel can name a rule it will not touch.
@@ -150,7 +154,8 @@ RULES_DIRS = ("/etc/udev/rules.d", "/run/udev/rules.d", "/usr/lib/udev/rules.d")
 # the first with MODE="0666"; the others are this plugin's own.
 LEGACY_RULE_FILES = ("/etc/udev/rules.d/99-msi-rgb.rules",)
 OWN_RULE_FILES = ("/etc/udev/rules.d/70-steelseries-klc.rules",
-                  "/etc/udev/rules.d/70-steelseries-apex3.rules")
+                  "/etc/udev/rules.d/70-steelseries-apex3.rules",
+                  "/etc/udev/rules.d/70-steelseries-apex3tkl.rules")
 
 _RULE_VENDOR_RE = re.compile(r'ATTRS?\{idVendor\}\s*==\s*"([^"]*)"', re.I)
 _RULE_PRODUCT_RE = re.compile(r'ATTRS?\{idProduct\}\s*==\s*"([^"]*)"', re.I)
@@ -217,6 +222,16 @@ def broad_apex3_rules(rules_dirs=None):
     return broad_rules(APEX3_PRODUCT_IDS, APEX3_CONTROL_INTERFACE, rules_dirs)
 
 
+def broad_apex3tkl_rules(rules_dirs=None):
+    """The same for the Apex 3 TKL, whose lighting interface is 01."""
+    return broad_rules(APEX3_TKL_PRODUCT_IDS, APEX3_TKL_CONTROL_INTERFACE, rules_dirs)
+
+
+# The rule scan for each kind of keyboard, by name so a test can replace one.
+_BROAD_RULES = {"klc": "broad_klc_rules", "apex3": "broad_apex3_rules",
+                "apex3tkl": "broad_apex3tkl_rules"}
+
+
 def _exposure(device, control_interface, rules):
     """Fill in what this user can open beyond the lighting interface, and
     which rule files explain it.
@@ -254,10 +269,11 @@ def scan():
             continue
         product = entry["product_id"]
 
+        zone_keyboard = apex3_hid.for_product(product)
         if product in KLC_PRODUCT_IDS:
             kind, backend, model = "klc", "klc_hid", KLC_PRODUCT_IDS[product]
-        elif product in APEX3_PRODUCT_IDS:
-            kind, backend, model = "apex3", "apex3_hid", APEX_PRODUCT_IDS.get(product, "Apex 3")
+        elif zone_keyboard is not None:
+            kind, backend, model = zone_keyboard.kind, "apex3_hid", zone_keyboard.name
         elif product in APEX_PRODUCT_IDS:
             kind, backend, model = "apex", None, APEX_PRODUCT_IDS[product]
         else:
@@ -278,12 +294,20 @@ def scan():
             "nodes": [],
             "lights_known": False,
         })
+        if zone_keyboard is not None:
+            # What the panel needs to know about a zone keyboard: how many
+            # bands, whether it can keep a look by itself, and whether this
+            # plugin has ever been run against one.
+            device.setdefault("zones", zone_keyboard.zones)
+            device.setdefault("stores", zone_keyboard.stores)
+            device.setdefault("tested", zone_keyboard.tested)
         interface = entry["interface"]
-        if kind == "apex3" and interface == APEX3_CONTROL_INTERFACE:
+        if zone_keyboard is not None and interface == zone_keyboard.interface:
             # The interface number alone is not proof. A node that sits on
-            # interface 3 without the lighting descriptor is not counted as
-            # the lighting interface, so it can never be opened for writing.
-            if not apex3_hid.is_lighting_descriptor(_descriptor(entry)):
+            # the lighting interface's number without the lighting descriptor
+            # is not counted as the lighting interface, so it can never be
+            # opened for writing, and the panel never asks for access to it.
+            if not apex3_hid.is_lighting_descriptor(_descriptor(entry), zone_keyboard):
                 interface = None
         device["nodes"].append({
             "path": entry["node"],
@@ -296,23 +320,26 @@ def scan():
     for device in devices.values():
         device["nodes"].sort(key=lambda n: n["path"])
         device["interfaces"] = len(device["nodes"])
+        zone_keyboard = apex3_hid.KEYBOARDS.get(device["kind"])
         if device["kind"] == "klc":
             # Exposure here is what an older, broader rule left behind:
             # OmasteelRGB before 0.1.1, or msi-perkeyrgb.
             _exposure(device, KLC_CONTROL_INTERFACE, broad_klc_rules())
-        elif device["kind"] == "apex3":
-            _exposure(device, APEX3_CONTROL_INTERFACE, broad_apex3_rules())
+        elif zone_keyboard is not None:
+            _exposure(device, zone_keyboard.interface, globals()[_BROAD_RULES[device["kind"]]]())
         else:
             device["accessible"] = any(n["accessible"] for n in device["nodes"])
-        if device["kind"] == "apex3" and device["control_node"] is None:
-            # An Apex 3 whose interface 3 does not carry the lighting
-            # descriptor this plugin was validated against. Nothing is sent.
+        if zone_keyboard is not None and device["control_node"] is None:
+            # A keyboard whose lighting interface does not carry the
+            # descriptor this plugin knows. Nothing is sent, and the panel
+            # does not ask for access to a node it could not identify.
             device["accessible"] = False
             device["status"] = "unsupported"
             device["hint"] = (
-                "This Apex 3 does not show the lighting interface OmasteelRGB knows "
-                "(a firmware difference?), so nothing is sent to it. Please open an issue.")
-        elif device["kind"] in ("klc", "apex3") and not device["accessible"]:
+                "This %s does not show the lighting interface OmasteelRGB knows "
+                "(a firmware difference?), so nothing is sent to it. Please open an issue."
+                % zone_keyboard.name)
+        elif (device["kind"] == "klc" or zone_keyboard is not None) and not device["accessible"]:
             device["status"] = "needs-access"
             device["hint"] = (
                 "Install udev/70-steelseries-%s.rules, then "
@@ -323,7 +350,7 @@ def scan():
             device["status"] = "unsupported"
             device["hint"] = (
                 "Detected, but OmasteelRGB does not drive this keyboard's lighting yet. "
-                "It drives the MSI SteelSeries KLC deck and the Apex 3.")
+                "It drives the MSI SteelSeries KLC deck, the Apex 3 and the Apex 3 TKL.")
         elif device["kind"] == "unknown":
             device["status"] = "unsupported"
             device["hint"] = "Unrecognised SteelSeries product id. A keymap contribution may be needed."

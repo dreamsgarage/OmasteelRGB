@@ -11,7 +11,7 @@ import os
 import pytest
 
 from bridge import detect
-from test_apex3_hid import BOOT_KEYBOARD, LIGHTING, MEDIA, SECOND_KEYBOARD
+from test_apex3_hid import BOOT_KEYBOARD, LIGHTING, MEDIA, SECOND_KEYBOARD, TKL_LIGHTING
 
 APEX_RULE = (
     'SUBSYSTEM=="hidraw", ENV{ID_USB_INTERFACE_NUM}=="03", ATTRS{idVendor}=="1038", '
@@ -31,11 +31,22 @@ def apex3_nodes(usb="1-7.2", first=2, product=0x161A, lighting=LIGHTING):
             for i in range(4)]
 
 
-def scan(monkeypatch, nodes, open_nodes=(), apex_rules=(), klc_rules=()):
+def tkl_nodes(usb="1-3", first=2, lighting=TKL_LIGHTING):
+    """An Apex 3 TKL as the published sources describe it: the lighting
+    controller on interface 1. What interfaces 0 and 2 carry is assumed."""
+    descriptors = [BOOT_KEYBOARD, lighting, MEDIA]
+    return [{"node": "/dev/hidraw%d" % (first + i), "sysfs": "", "vendor_id": 0x1038,
+             "product_id": 0x1622, "hid_name": "SteelSeries SteelSeries Apex 3 TKL",
+             "driver": "hid-generic", "interface": i, "usb": usb, "descriptor": descriptors[i]}
+            for i in range(3)]
+
+
+def scan(monkeypatch, nodes, open_nodes=(), apex_rules=(), klc_rules=(), tkl_rules=()):
     monkeypatch.setattr(detect, "_hidraw_nodes", lambda: list(nodes))
     monkeypatch.setattr(detect, "_accessible", lambda node: node in open_nodes)
     monkeypatch.setattr(detect, "_node_open_to_user", lambda node: node in open_nodes)
     monkeypatch.setattr(detect, "broad_apex3_rules", lambda: list(apex_rules))
+    monkeypatch.setattr(detect, "broad_apex3tkl_rules", lambda: list(tkl_rules))
     monkeypatch.setattr(detect, "broad_klc_rules", lambda: list(klc_rules))
     return detect.scan()
 
@@ -104,11 +115,78 @@ def test_another_apex_is_named_and_not_driven(monkeypatch):
 
 
 def test_the_apex_3_tkl_is_not_mistaken_for_the_apex_3(monkeypatch):
-    device = scan(monkeypatch, apex3_nodes(product=0x1622), {"/dev/hidraw5"})[0]
-    assert device["kind"] == "apex"
+    """A TKL id on a device laid out like the full-size keyboard: its
+    interface 1 is a typing interface, so nothing is opened or asked for."""
+    device = scan(monkeypatch, apex3_nodes(product=0x1622), {"/dev/hidraw3", "/dev/hidraw5"})[0]
+    assert device["kind"] == "apex3tkl"
     assert device["model"] == "Apex 3 TKL"
+    assert device["control_node"] is None
+    assert device["accessible"] is False
     assert device["status"] == "unsupported"
-    assert "control_node" not in device
+
+
+def test_the_apex_3_tkl_is_driven_and_marked_untested(monkeypatch):
+    device = scan(monkeypatch, tkl_nodes(), {"/dev/hidraw3"})[0]
+    assert device["kind"] == "apex3tkl" and device["backend"] == "apex3_hid"
+    assert device["id"] == "1038:1622"
+    assert device["status"] == "ready" and device["accessible"] is True
+    assert device["control_node"] == "/dev/hidraw3", "interface 1"
+    assert device["zones"] == 8
+    assert device["stores"] is False, "no onboard memory"
+    assert device["tested"] is False
+
+
+def test_the_apex_3_reports_its_ten_zones_and_that_it_is_tested(monkeypatch):
+    device = scan(monkeypatch, apex3_nodes(), {"/dev/hidraw5"})[0]
+    assert (device["zones"], device["stores"], device["tested"]) == (10, True, True)
+
+
+def test_a_tkl_without_access_asks_for_its_own_rule(monkeypatch):
+    device = scan(monkeypatch, tkl_nodes())[0]
+    assert device["status"] == "needs-access"
+    assert "70-steelseries-apex3tkl.rules" in device["hint"]
+
+
+def test_a_tkl_with_an_unknown_interface_1_is_never_asked_for_access(monkeypatch):
+    """Access commands are shown for needs-access only. A TKL whose interface
+    1 is not the vendor-only lighting interface never reaches that state, so
+    the user is never told to open a node that could carry keystrokes."""
+    mixed = TKL_LIGHTING + bytes.fromhex("05010906a101c0")
+    for lighting in (mixed, BOOT_KEYBOARD, LIGHTING, b""):
+        device = scan(monkeypatch, tkl_nodes(lighting=lighting))[0]
+        assert device["control_node"] is None
+        assert device["status"] == "unsupported"
+        assert "Apex 3 TKL" in device["hint"] and "nothing is sent" in device["hint"]
+
+
+def test_tkl_typing_nodes_open_to_the_user_are_exposure(monkeypatch):
+    device = scan(monkeypatch, tkl_nodes(), {"/dev/hidraw2", "/dev/hidraw3", "/dev/hidraw4"})[0]
+    assert device["exposed_nodes"] == ["/dev/hidraw2", "/dev/hidraw4"]
+    assert device["overexposed"] is True
+
+
+def test_the_shipped_tkl_rule_is_narrow(tmp_path):
+    shipped = os.path.join(os.path.dirname(os.path.dirname(__file__)), "udev", "70-steelseries-apex3tkl.rules")
+    with open(shipped, encoding="utf-8") as fh:
+        text = fh.read()
+    (tmp_path / "70-steelseries-apex3tkl.rules").write_text(text)
+    assert detect.broad_apex3tkl_rules([str(tmp_path)]) == []
+    rules = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    assert len(rules) == 1
+    assert 'ENV{ID_USB_INTERFACE_NUM}=="01"' in rules[0] and 'ATTRS{idProduct}=="1622"' in rules[0]
+    assert 'MODE="0660"' in rules[0] and 'TAG+="uaccess"' in rules[0]
+    assert "UNTESTED" in text
+
+
+def test_each_keyboards_rule_scan_knows_its_own_interface(tmp_path):
+    openrgb_tkl = ('SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1622", '
+                   'TAG+="uaccess", TAG+="SteelSeries_Apex_3_TKL"\n')
+    dirs = write_rules(tmp_path, {"60-openrgb.rules": openrgb_tkl + OPENRGB_RULE})
+    assert [r["lines"] for r in detect.broad_apex3tkl_rules(dirs)] == [[openrgb_tkl.strip()]]
+    assert [r["lines"] for r in detect.broad_apex3_rules(dirs)] == [[OPENRGB_RULE.strip()]]
+    # The full-size keyboard's interface number does not excuse a TKL rule.
+    wrong = APEX_RULE.replace("161a", "1622")
+    assert len(detect.broad_apex3tkl_rules(write_rules(tmp_path, {"70-x.rules": wrong}))) == 2
 
 
 def test_a_steelseries_mouse_is_not_a_keyboard(monkeypatch):
@@ -161,6 +239,7 @@ def test_another_programs_rule_is_shown_and_not_ours_to_fix(monkeypatch):
     ("/etc/udev/rules.d/99-msi-rgb.rules", True),
     ("/etc/udev/rules.d/70-steelseries-klc.rules", True),
     ("/etc/udev/rules.d/70-steelseries-apex3.rules", True),
+    ("/etc/udev/rules.d/70-steelseries-apex3tkl.rules", True),
     ("/etc/udev/rules.d/50-my-devices.rules", False),
     ("/etc/udev/rules.d/99-steelseries.rules", False),
     ("/usr/lib/udev/rules.d/60-openrgb.rules", False),

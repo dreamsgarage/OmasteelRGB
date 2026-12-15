@@ -1,0 +1,36 @@
+# OmasteelRGB - hidraw access for SteelSeries Apex 3 TKL keyboard lighting
+#
+# UNTESTED: nobody working on this plugin has an Apex 3 TKL. The interface
+# number and its report descriptor are the ones OpenRGB and
+# gorkemgun/apex-3-tkl record for this keyboard (USB 1038:1622).
+#
+# Interface 01 is vendor-defined (usage page 0xFFC0) and is the lighting
+# controller. This rule grants that interface only; the interfaces that carry
+# keystrokes and media keys stay root-only, and the plugin never opens them.
+#
+# The panel shows the install commands only after it has read interface 01's
+# report descriptor (sysfs, no privileges needed) and found a vendor-only
+# interface with a 64-byte output report. On a keyboard where interface 01 is
+# anything else, the panel says "not supported" and asks for nothing.
+#
+# The same interface takes the keyboard's configuration requests (key
+# bindings, firmware). The plugin sends it one kind of report, the zone
+# colours. Any program running as the session user can open this node, as
+# with every uaccess rule.
+#
+# The number, uaccess and MODE choices are the ones explained at length in
+# 70-steelseries-klc.rules: the file must sort below 73, uaccess grants an ACL
+# to the user of the active login session only, and MODE must be 0660 because
+# the group bits are the ACL mask. Never use MODE="0666" on a keyboard.
+#
+# Install:
+#   sudo install -m644 -o root -g root 70-steelseries-apex3tkl.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --subsystem-match=hidraw --action=add
+#
+# Verify:
+#   getfacl -p /dev/hidraw*      -> user:<you>:rw- on exactly one node of the keyboard
+#   udevadm info /dev/hidrawN    -> on that node: ID_USB_INTERFACE_NUM=01
+#
+# idVendor and idProduct both live on the same USB parent, so one ATTRS match is valid.
+SUBSYSTEM=="hidraw", ENV{ID_USB_INTERFACE_NUM}=="01", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1622", MODE="0660", TAG+="uaccess"

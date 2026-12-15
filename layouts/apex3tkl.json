@@ -1,0 +1,50 @@
+{
+  "id": "apex3tkl",
+  "name": "Apex 3 TKL",
+  "models": [
+    "APEX3TKL"
+  ],
+  "tested": [],
+  "usb": [
+    "1038:1622"
+  ],
+  "layouts": [
+    "tenkeyless"
+  ],
+  "provenance": {
+    "zones": "Eight vertical bands, zone 1 at the left edge, in the order the colour packet carries them, as OpenRGB's SteelSeriesApex8ZoneController and PCBscanner/RGB_controller describe it.",
+    "validated": "Not lit by this plugin yet: nobody working on it has an Apex 3 TKL. Which keys sit over which band is not known here, so there are no groups and no key lists; a report from someone with the keyboard adds them."
+  },
+  "notes": {},
+  "keys": {
+    "Zone 1": "zone1",
+    "Zone 2": "zone2",
+    "Zone 3": "zone3",
+    "Zone 4": "zone4",
+    "Zone 5": "zone5",
+    "Zone 6": "zone6",
+    "Zone 7": "zone7",
+    "Zone 8": "zone8"
+  },
+  "x11_to_hid": {
+    "zone1": 0,
+    "zone2": 1,
+    "zone3": 2,
+    "zone4": 3,
+    "zone5": 4,
+    "zone6": 5,
+    "zone7": 6,
+    "zone8": 7
+  },
+  "aliases": {
+    "Z1": "Zone 1",
+    "Z2": "Zone 2",
+    "Z3": "Zone 3",
+    "Z4": "Zone 4",
+    "Z5": "Zone 5",
+    "Z6": "Zone 6",
+    "Z7": "Zone 7",
+    "Z8": "Zone 8"
+  },
+  "groups": {}
+}

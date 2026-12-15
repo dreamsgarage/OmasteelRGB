@@ -25,7 +25,7 @@ SCHEMA_VERSION = 1
 
 # File name per keyboard kind. Anything not listed here is the KLC, so a kind
 # can never be turned into a path.
-KIND_FILES = {"apex3": "snapshot-apex3.json"}
+KIND_FILES = {"apex3": "snapshot-apex3.json", "apex3tkl": "snapshot-apex3tkl.json"}
 
 
 def path(kind=None):

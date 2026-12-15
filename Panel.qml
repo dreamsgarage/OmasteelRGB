@@ -93,9 +93,11 @@ Panel {
 
   // The first write destroys the profile the controller replays from Windows,
   // and nothing on Linux can read it back. Ask once, inline, before that write.
+  // A keyboard that keeps no look by itself (the Apex 3 TKL) loses nothing: an
+  // unplug brings its own look back, so there is nothing to ask about.
   function requestWrite(fn, partial) {
     if (!ready) return
-    if (!keyboard.hasSnapshot) {
+    if (!keyboard.hasSnapshot && keyboard.keepsLook) {
       pendingWrite = fn
       pendingIsPartial = partial === true
       confirmPending = true
@@ -124,7 +126,7 @@ Panel {
 
   // A zone is a key as far as the bridge is concerned: "Zone 3".
   function selectZone(number) {
-    var name = Model.zoneName(number)
+    var name = Model.zoneName(number, keyboard.zoneCount)
     if (!name || !keyboard.zoned) return
     target = "key"
     keyField.text = name
@@ -197,13 +199,14 @@ Panel {
       if (!hex) return "bad colour, want #rrggbb"
       keyboard.setKey(key, hex); return "ok"
     }
-    // One of the ten zones of an Apex 3, 1 at the left edge: setZone 3 "#ff2a2a".
+    // One zone of an Apex 3 (ten) or an Apex 3 TKL (eight), 1 at the left
+    // edge: setZone 3 "#ff2a2a".
     function setZone(zone: string, color: string): string {
       var hex = Model.normalizeHex(color)
       if (!hex) return "bad colour, want #rrggbb"
-      var name = Model.zoneName(zone)
-      if (!name) return "bad zone, want 1-10"
       if (!keyboard.zoned) return "this keyboard has no zones"
+      var name = Model.zoneName(zone, keyboard.zoneCount)
+      if (!name) return "bad zone, want 1-" + keyboard.zoneCount
       keyboard.setKey(name, hex); return "ok"
     }
     // With two keyboards connected: device klc, device apex3, or device auto.
@@ -220,6 +223,8 @@ Panel {
         id: keyboard.device ? String(keyboard.device.id) : "",
         kind: keyboard.kind,
         supported: keyboard.supported,
+        zones: keyboard.zoneCount,
+        untested: keyboard.untested,
         accessible: keyboard.accessible,
         hasSnapshot: keyboard.hasSnapshot,
         // On a zone keyboard: a change is showing that is not stored in the keyboard yet.
@@ -251,7 +256,7 @@ Panel {
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) {
         if (!root.ready) return
-        if (keyboard.hasSnapshot) keyboard.off()
+        if (keyboard.hasSnapshot || !keyboard.keepsLook) keyboard.off()
         else {
           // The confirmation lives in the panel; a silent blackout from the
           // bar would be the destructive first write with no warning shown.
@@ -291,7 +296,7 @@ Panel {
         }
         else if (t === "b" || t === "B") root.target = "board"
         else if (keyboard.zoned && t.length === 1 && t >= "0" && t <= "9") {
-          // 1-9 pick a zone, 0 the tenth.
+          // 1-9 pick a zone, 0 the tenth where there is one.
           root.selectZone(t === "0" ? 10 : parseInt(t))
         }
         else if (!keyboard.zoned && (t === "e" || t === "E")) {
@@ -376,6 +381,19 @@ Panel {
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+          }
+
+          // ---------- built from published descriptions, never run on one ----------
+          Text {
+            visible: keyboard.untested
+            textFormat: Text.PlainText
+            width: parent.width
+            text: "Untested: nobody working on OmasteelRGB has this keyboard. It is driven from published descriptions of its lighting commands. If the colours land where they should, or do not, please open an issue."
+              + (keyboard.keepsLook ? "" : " It keeps no look by itself: after a restart, a replug or a resume its own rainbow is back until you restore (middle click on the bar icon).")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
           }
 
@@ -735,8 +753,8 @@ Panel {
               }
             }
 
-            // The ten zones, as the keyboard lies on the desk: 1 at the left
-            // edge. Each segment shows its zone's colour; click one to pick it.
+            // The zones, as the keyboard lies on the desk: 1 at the left edge.
+            // Each segment shows its zone's colour; click one to pick it.
             Row {
               id: zoneStrip
               visible: keyboard.zoned
@@ -744,16 +762,16 @@ Panel {
               spacing: Style.space(3)
 
               Repeater {
-                model: keyboard.zoned ? 10 : 0
+                model: keyboard.zoneCount
                 Rectangle {
                   id: zoneCell
                   required property int index
-                  readonly property string zone: Model.zoneName(index + 1)
+                  readonly property string zone: Model.zoneName(index + 1, keyboard.zoneCount)
                   // Known only once this plugin has written a look, and dark while the lights are off.
                   readonly property string hex: keyboard.hasSnapshot && keyboard.resolved.length > index
                     ? (keyboard.lightsOn ? String(keyboard.resolved[index]) : "#000000") : ""
                   readonly property bool current: root.target === "key" && keyField.text === zone
-                  width: (zoneStrip.width - zoneStrip.spacing * 9) / 10
+                  width: (zoneStrip.width - zoneStrip.spacing * (keyboard.zoneCount - 1)) / Math.max(1, keyboard.zoneCount)
                   height: Style.space(34)
                   radius: Style.cornerRadius > 0 ? Style.space(5) : 0
                   color: hex !== "" ? hex : "transparent"
@@ -775,7 +793,7 @@ Panel {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.selectZone(zoneCell.index + 1)
-                    onEntered: if (root.bar) root.bar.showTooltip(zoneCell, Model.zoneTooltip(keyboard.notes, zoneCell.index + 1))
+                    onEntered: if (root.bar) root.bar.showTooltip(zoneCell, Model.zoneTooltip(keyboard.notes, zoneCell.index + 1, keyboard.zoneCount))
                     onExited: if (root.bar) root.bar.hideTooltip(zoneCell)
                   }
                 }
@@ -939,7 +957,7 @@ Panel {
             textFormat: Text.PlainText
             width: parent.width
             text: keyboard.snapshotMessage + " Pick a target and a colour, or load a preset, to start the plugin's own map."
-              + (keyboard.zoned ? " Colours show at once and are saved in the keyboard a few seconds after your last change." : "")
+              + (keyboard.stores ? " Colours show at once and are saved in the keyboard a few seconds after your last change." : "")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

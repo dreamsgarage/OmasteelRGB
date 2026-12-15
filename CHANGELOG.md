@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0 — 2026-12-15
+
+The SteelSeries Apex 3 TKL, untested.
+
+- **The Apex 3 TKL is driven** (USB `1038:1622`, eight zones), from what OpenRGB, PCBscanner/RGB_controller
+  and gorkemgun/apex-3-tkl publish about it. Nobody working on the plugin has one, so the panel says
+  "Untested" while it is connected and the README asks owners for a report. Targets are the board and
+  zones 1 to 8; one preset ships. There are no groups and no key lists, because which keys sit over which
+  zone is not known here.
+- The TKL keeps no look by itself: an unplug, a restart or a resume brings its own rainbow back. Nothing in
+  it is ever replaced, so the first write does not ask for confirmation, and nothing is stored. Restore
+  with a middle click on the bar icon or `omarchy-shell steelseries.keyboard restore`. The plugin still
+  sends nothing by itself at login.
+- Its rule, `udev/70-steelseries-apex3tkl.rules`, opens interface `01` only. The panel asks for access only
+  after reading that interface's report descriptor, which needs no privileges, and finding a vendor-only
+  interface with a 64-byte output report. Otherwise it says "not supported" and asks for nothing.
+- A zone keyboard's lighting interface must now carry vendor usage pages only. An interface that also
+  declares a keyboard, a mouse or media keys is never treated as a lighting interface, for either Apex 3.
+- The driver is one table of what differs between the two keyboards (ids, interface, report size, zone
+  count, colour packet, store reports), so the Apex 3's path is the code that was validated on hardware.
+  Checked again on the reference Apex 3 after the change.
+- `setZone` over IPC follows the keyboard's own zone count. `status` gains `zones` and `untested`.
+- 64 tests are new; 378 pass.
+
+Not in this release: groups and key lists for the TKL (they need a report from someone with the keyboard),
+re-sending the TKL's look by itself after a restart or replug, its rainbow and brightness packets.
+
 ## 0.2.0 — 2026-12-14
 
 The SteelSeries Apex 3, and the open point from the marketplace review of 0.1.2.

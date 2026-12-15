@@ -16,6 +16,8 @@ BLACK = [(0, 0, 0)] * 10
 
 APEX3 = {"id": "1038:161a", "kind": "apex3", "product_id": 0x161A, "name": "SteelSeries Apex 3",
          "accessible": True, "status": "ready", "control_node": "/dev/hidraw5"}
+TKL = {"id": "1038:1622", "kind": "apex3tkl", "product_id": 0x1622, "name": "SteelSeries Apex 3 TKL",
+       "accessible": True, "status": "ready", "control_node": "/dev/hidraw3"}
 KLC = {"id": "1038:1122", "kind": "klc", "product_id": 0x1122, "name": "SteelSeries KLC",
        "accessible": True, "status": "ready", "control_node": "/dev/hidraw0"}
 
@@ -23,9 +25,12 @@ KLC = {"id": "1038:1122", "kind": "klc", "product_id": 0x1122, "name": "SteelSer
 class Recorder:
     """Stands in for apex3_hid.Apex3Device."""
     calls = []
+    keyboards = []
 
-    def __init__(self, path, io=None, sleep=None):
+    def __init__(self, path, io=None, sleep=None, keyboard=apex3_hid.APEX3):
         self.path = path
+        self.keyboard = keyboard
+        Recorder.keyboards.append(keyboard.kind)
 
     def __enter__(self):
         return self
@@ -34,10 +39,15 @@ class Recorder:
         return False
 
     def apply(self, zone_colors):
+        # The real builder runs too, so a wrong number of colours fails here
+        # as it would on the way to the keyboard.
+        apex3_hid.build_colors_report(zone_colors, self.keyboard)
         Recorder.calls.append(("apply", self.path, [tuple(c) for c in zone_colors]))
         return 1
 
     def store(self):
+        if not self.keyboard.stores:
+            raise apex3_hid.Apex3Error("no onboard memory")
         Recorder.calls.append(("store", self.path))
         return 2
 
@@ -51,6 +61,7 @@ def bridge():
 def apex(monkeypatch):
     """One connected, accessible Apex 3 whose writes are recorded."""
     Recorder.calls = []
+    Recorder.keyboards = []
     monkeypatch.setattr(detect, "scan", lambda: [dict(APEX3)])
     monkeypatch.setattr(apex3_hid, "Apex3Device", Recorder)
     return Recorder.calls
@@ -335,3 +346,120 @@ def test_a_hand_edited_device_setting_does_not_lock_the_panel(bridge, both):
     with open(snapshot.settings_path(), "w", encoding="utf-8") as fh:
         json.dump({"device": 7}, fh)
     assert bridge.handle({"cmd": "state"})["kind"] == "klc"
+
+
+# -- the Apex 3 TKL: eight zones, nothing stored, untested --------------------
+
+@pytest.fixture
+def tkl(monkeypatch):
+    """One connected, accessible Apex 3 TKL whose writes are recorded."""
+    Recorder.calls = []
+    Recorder.keyboards = []
+    monkeypatch.setattr(detect, "scan", lambda: [dict(TKL)])
+    monkeypatch.setattr(apex3_hid, "Apex3Device", Recorder)
+    return Recorder.calls
+
+
+def test_state_describes_the_tkl(bridge, tkl):
+    r = bridge.handle({"cmd": "state"})
+    assert r["active"] == "1038:1622" and r["kind"] == "apex3tkl"
+    assert r["model"] is None
+    assert r["startingFrom"] is None, "no default preset: a first zone edit starts from a plain fill"
+    assert r["snapshotPath"].endswith("snapshot-apex3tkl.json")
+    assert tkl == []
+
+
+def test_tkl_layout_is_eight_zones_and_no_groups(bridge, tkl):
+    r = bridge.handle({"cmd": "keymap"})
+    assert r["keymap"] == "apex3tkl"
+    assert sorted(r["keys"]) == sorted("Zone %d" % n for n in range(1, 9))
+    assert r["groups"] == {} and r["notes"] == {}
+    assert r["tested"] == []
+
+
+def test_tkl_board_colour_goes_out_as_eight_zones_to_its_own_driver(bridge, tkl):
+    r = bridge.handle({"cmd": "set_base", "color": "#00ff00"})
+    assert r["ok"] is True and r["keys"] == 8
+    assert tkl == [("apply", "/dev/hidraw3", [GREEN] * 8)]
+    assert Recorder.keyboards == ["apex3tkl"]
+    assert snapshot.load("apex3tkl")["profile"]["base"] == "#00ff00"
+    assert snapshot.load("apex3") is None and snapshot.load() is None
+
+
+def test_the_apex_3_still_goes_to_its_own_driver(bridge, apex):
+    bridge.handle({"cmd": "set_base", "color": "#00ff00"})
+    assert Recorder.keyboards == ["apex3"]
+
+
+def test_tkl_first_zone_edit_starts_from_a_plain_fill(bridge, tkl):
+    r = bridge.handle({"cmd": "set_key", "key": "zone 8", "color": "#00ff00"})
+    assert r["ok"] is True
+    assert applied(tkl) == [[VIOLET] * 7 + [GREEN]]
+
+
+@pytest.mark.parametrize("request_", [
+    {"cmd": "set_key", "key": "Zone 9", "color": "#ff0000"},
+    {"cmd": "set_key", "key": "Zone 10", "color": "#ff0000"},
+    {"cmd": "set_group", "group": "numpad", "color": "#ff0000"},
+    {"cmd": "set_group", "group": "navigation", "color": "#ff0000"},
+    {"cmd": "apply", "profile": {"keys": {"Zone 9": "#ff0000"}}},
+])
+def test_tkl_refuses_zones_and_groups_it_does_not_have(bridge, tkl, request_):
+    r = bridge.handle(request_)
+    assert r["ok"] is False and r["error"]
+    assert tkl == []
+
+
+def test_tkl_presets_are_its_own_and_resolve(bridge, tkl):
+    presets = bridge.handle({"cmd": "presets"})["presets"]
+    assert [p["id"] for p in presets] == ["apex3tkl-aurora"]
+    assert bridge.handle({"cmd": "apply", "profile": presets[0]["profile"]})["ok"] is True
+    zones = applied(tkl)[0]
+    assert len(zones) == 8 and len(set(zones)) == 8
+
+
+def test_tkl_never_gets_a_store(bridge, tkl):
+    """It has no onboard memory. The bridge answers without opening the keyboard."""
+    bridge.handle({"cmd": "set_base", "color": "#00ff00"})
+    r = bridge.handle({"cmd": "store"})
+    assert r["ok"] is True and r["stored"] is False
+    assert [c[0] for c in tkl] == ["apply"]
+    assert Recorder.keyboards == ["apex3tkl"], "the store did not even open the keyboard"
+
+
+def test_tkl_off_and_restore(bridge, tkl):
+    bridge.handle({"cmd": "set_base", "color": "#00ff00"})
+    assert bridge.handle({"cmd": "off"})["keys"] == 8
+    assert applied(tkl)[-1] == [(0, 0, 0)] * 8
+    assert bridge.handle({"cmd": "restore"})["ok"] is True
+    assert applied(tkl)[-1] == [GREEN] * 8
+    assert bridge.handle({"cmd": "state"})["resolved"] == ["#00ff00"] * 8
+
+
+def test_an_apex_3_look_is_never_sent_to_a_tkl(bridge, tkl):
+    snapshot.save({"base": "#4a5cff", "keys": {"Zone 10": "#ff2a2a"}}, device_id="1038:161a", kind="apex3")
+    r = bridge.handle({"cmd": "state"})
+    assert r["hasSnapshot"] is False
+    assert bridge.handle({"cmd": "restore"})["ok"] is False
+    assert tkl == []
+
+
+def test_a_locked_tkl_reports_needs_access_with_its_own_rule(bridge, monkeypatch):
+    Recorder.calls = []
+    monkeypatch.setattr(apex3_hid, "Apex3Device", Recorder)
+    locked = dict(TKL, accessible=False, status="needs-access",
+                  hint="Install udev/70-steelseries-apex3tkl.rules, then udevadm control --reload")
+    monkeypatch.setattr(detect, "scan", lambda: [locked])
+    r = bridge.handle({"cmd": "set_base", "color": "#00ff00"})
+    assert r["ok"] is False and r["needsAccess"] is True
+    assert "70-steelseries-apex3tkl.rules" in r["error"]
+    assert Recorder.calls == []
+
+
+def test_every_zone_keyboard_has_a_layout_that_fits_its_driver(bridge):
+    """The layout's zone indexes must be exactly the packet's slots."""
+    for kind, keyboard in apex3_hid.KEYBOARDS.items():
+        layout = bridge.layout({"kind": kind})
+        indexes = sorted(layout.hid_for(name) for name in layout.keys)
+        assert indexes == list(range(keyboard.zones)), kind
+        assert bridge.presets(kind), kind
