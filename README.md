@@ -56,6 +56,17 @@ The keyboard shows a colour the moment it is sent and forgets it at the next unp
 plugin stores the look in the keyboard a few seconds after your last change, so it comes back at boot and
 on any other machine with nothing running. Storing replaces the look the keyboard held before.
 
+**Profiles.** The keyboard holds several looks of its own, and the SteelSeries key with F9 (the key marked
+P) steps through them. The plugin colours, and stores into, whichever one is active at that moment; the
+others are left as they are. It cannot tell which profile is active. So after you press P the keyboard may
+show a look the panel does not. To put the plugin's look on
+the profile you are now on, middle-click the bar icon (restore); a few seconds later it is stored there,
+replacing that profile's look. To leave that profile alone, press P until your look is back.
+
+The keyboard's other keys are its own business and work without the plugin: the SteelSeries key with F10
+(M) records a macro inside the keyboard, with F11 and F12 it dims and brightens, and the wheel and the
+button under it are volume and play/pause (two presses next track, three previous).
+
 ### SteelSeries Apex 3 TKL (untested)
 
 Nobody working on this plugin has an Apex 3 TKL. It is driven from what other projects publish about it:
@@ -151,9 +162,9 @@ Windows in onboard memory, and Linux cannot read that profile back. The first co
 for good. The panel says so and asks once before that write. If you want to keep the Windows look, note it
 down or photograph it first; the shipped `gs75-photo` preset is a reconstruction of one such look.
 
-The same goes for the Apex 3 and the look it has stored, which out of the box is a moving gradient. The
-plugin writes steady colours only, so once its look is stored, a moving one can only be brought back with
-SteelSeries GG on Windows.
+The same goes for the Apex 3 and the look stored in its active profile, which out of the box is a moving
+gradient. The plugin writes steady colours only, so once its look is stored there, a moving one can only be
+brought back on that profile with SteelSeries GG on Windows. The keyboard's other profiles are not touched.
 
 ## Use
 

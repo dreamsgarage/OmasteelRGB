@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "steelseries.keyboard",
   "name": "OmasteelRGB",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "Entangled-Forge",
   "license": "MIT",
   "description": "RGB for SteelSeries keyboards: the MSI KLC laptop deck per key, the Apex 3 in ten zones, the Apex 3 TKL in eight (untested). Base colour, groups and single keys or zones as editable layers, presets, lights off and restore.",

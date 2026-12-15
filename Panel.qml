@@ -651,7 +651,7 @@ Panel {
               textFormat: Text.PlainText
               width: parent.width
               text: keyboard.zoned
-                ? "This replaces the look stored in the keyboard. Linux cannot read it back, and this plugin writes steady colours only, so a moving look can only be brought back with SteelSeries GG on Windows."
+                ? "This replaces the look stored in the keyboard's active profile. Linux cannot read it back, and this plugin writes steady colours only, so a moving look can only be brought back there with SteelSeries GG on Windows. The keyboard's other profiles (SteelSeries key + F9 steps through them) are left alone."
                 : "This replaces the profile saved from Windows. Linux cannot read it back, so the only way to get that look again is SteelSeries Engine on Windows or rebuilding it here."
               color: root.urgent
               font.family: root.fontFamily

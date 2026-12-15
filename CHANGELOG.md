@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.1 — 2026-12-15
+
+Words only: what the Apex 3's profile key means for the plugin.
+
+- The Apex 3 holds several looks of its own, and the SteelSeries key with F9 steps through them. The plugin
+  colours and stores into the one that is active; the others are left as they are. It cannot tell which is
+  active, so after a switch the keyboard may show a look the panel does not. The README says so, with what
+  to do about it, and the confirmation before the first write now says "the keyboard's active profile".
+  Seen on the reference keyboard: after the plugin's look was stored, the profile key still brought up
+  other looks.
+- The README names the keyboard's own keys the plugin does not manage: macro recording, brightness, and the
+  volume wheel with its media button.
+
+No change to what is sent to any keyboard.
+
 ## 0.3.0 — 2026-12-15
 
 The SteelSeries Apex 3 TKL, untested.
