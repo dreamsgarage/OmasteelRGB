@@ -1,0 +1,86 @@
+{
+  "id": "apex3",
+  "name": "Apex 3",
+  "models": [
+    "APEX3"
+  ],
+  "tested": [
+    "APEX3"
+  ],
+  "usb": [
+    "1038:161a"
+  ],
+  "layouts": [
+    "full size"
+  ],
+  "provenance": {
+    "zones": "Ten vertical bands, zone 1 at the left edge, in the order the colour packet carries them. Order and groups checked on an Apex 3 with firmware 0.28 on 2026-12-14 (docs/v1.1-acceptance.md).",
+    "keys_per_zone": "The key lists in the notes follow MasterKeys' assets/layouts/apex3-ansi.toml (MIT, imnmi), which assigns each key to a band by its centre. Light spills between neighbouring bands, so they are a guide, not an edge."
+  },
+  "notes": {
+    "Zone 1": "Esc, 1, Q, Caps, left Shift, left Ctrl, Win",
+    "Zone 2": "F1 F2, 2 3, W E, A S D, Z X, left Alt",
+    "Zone 3": "F3 F4, 4 5 6, R T, F G, C V",
+    "Zone 4": "F5 F6, 7 8, Y U, H J, B N M, Space",
+    "Zone 5": "F7 F8, 9 0, I O P, K L, comma, period, right Alt",
+    "Zone 6": "F9 F10, minus, equals, brackets, semicolon, quote, slash, SteelSeries key, Menu",
+    "Zone 7": "F11 F12, Backspace, backslash, Enter, right Shift, right Ctrl",
+    "Zone 8": "PrtSc, ScrLk, Pause, Ins, Home, PgUp, Del, End, PgDn, arrows",
+    "Zone 9": "Numpad, left half: NumLock, /, 7 8, 4 5, 1 2, 0",
+    "Zone 10": "Numpad, right half: *, -, 9, +, 6, 3, Enter, ."
+  },
+  "keys": {
+    "Zone 1": "zone1",
+    "Zone 2": "zone2",
+    "Zone 3": "zone3",
+    "Zone 4": "zone4",
+    "Zone 5": "zone5",
+    "Zone 6": "zone6",
+    "Zone 7": "zone7",
+    "Zone 8": "zone8",
+    "Zone 9": "zone9",
+    "Zone 10": "zone10"
+  },
+  "x11_to_hid": {
+    "zone1": 0,
+    "zone2": 1,
+    "zone3": 2,
+    "zone4": 3,
+    "zone5": 4,
+    "zone6": 5,
+    "zone7": 6,
+    "zone8": 7,
+    "zone9": 8,
+    "zone10": 9
+  },
+  "aliases": {
+    "Z1": "Zone 1",
+    "Z2": "Zone 2",
+    "Z3": "Zone 3",
+    "Z4": "Zone 4",
+    "Z5": "Zone 5",
+    "Z6": "Zone 6",
+    "Z7": "Zone 7",
+    "Z8": "Zone 8",
+    "Z9": "Zone 9",
+    "Z10": "Zone 10"
+  },
+  "groups": {
+    "main": [
+      "Zone 1",
+      "Zone 2",
+      "Zone 3",
+      "Zone 4",
+      "Zone 5",
+      "Zone 6",
+      "Zone 7"
+    ],
+    "navigation": [
+      "Zone 8"
+    ],
+    "numpad": [
+      "Zone 9",
+      "Zone 10"
+    ]
+  }
+}

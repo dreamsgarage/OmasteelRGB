@@ -15,17 +15,29 @@ Item {
   readonly property bool bridgeRunning: bridge.running
 
   property var devices: []
+  // The keyboard the panel shows: the active one the bridge writes to, or,
+  // when there is none, a SteelSeries keyboard that is known but not driven,
+  // so the panel can name it instead of claiming there is no keyboard.
   property var device: null
+  // Every keyboard the bridge can write to. More than one shows the switch.
+  property var drivable: []
   readonly property bool hasDevice: device !== null
-  readonly property bool accessible: !!device && device.accessible === true
-  readonly property bool needsAccess: !!device && device.status === "needs-access"
+  readonly property string kind: device ? String(device.kind || "") : ""
+  readonly property bool supported: Model.drivable(device)
+  // Ten vertical bands instead of keys: the Apex 3.
+  readonly property bool zoned: supported && kind === "apex3"
+  readonly property bool accessible: supported && device.accessible === true
+  readonly property bool needsAccess: supported && device.status === "needs-access"
   // An older, broader rule still lets this user open more than the lighting
-  // interface (see bridge/detect.py). Lighting keeps working; the panel asks
-  // to narrow it.
-  readonly property bool overexposed: !!device && device.overexposed === true
+  // interface (see bridge/detect.py), and the plugin's commands can fix it.
+  // Lighting keeps working; the panel asks to narrow it.
+  readonly property bool overexposed: supported && device.overexposed === true
   readonly property var exposedNodes: device && device.exposed_nodes ? device.exposed_nodes : []
-  readonly property var broadRules: device && device.broad_rules ? device.broad_rules : []
+  // Rule files of other software that open more than the lighting interface.
+  // Shown, never touched.
+  readonly property var foreignRules: supported ? Model.foreignRules(device) : []
   readonly property string deviceName: Model.deviceLabel(device)
+  readonly property string deviceHint: device && device.hint ? String(device.hint) : ""
 
   property bool hasSnapshot: false
   property var profile: null
@@ -34,11 +46,15 @@ Item {
   // with, as {id, name}, or null when no preset is flagged default.
   property var startingFrom: null
   readonly property string baseColor: profile && profile.base ? String(profile.base) : ""
+  // On a zone keyboard, the ten colours the stored profile resolves to.
+  property var resolved: []
   // The controller cannot be read back. The board boots lit, and only an
-  // `off` this plugin sent turns this false.
-  property bool lightsOn: true
+  // `off` this plugin sent turns this false. Kept per keyboard.
+  property var _lightsOff: ({})
+  readonly property bool lightsOn: !(device && _lightsOff[String(device.id)] === true)
 
   // Which keymap the bridge chose for this machine, and the machine itself.
+  // Only the laptop deck has a model; for a USB keyboard these stay empty.
   property var modelInfo: null
   property var machine: null
   property string modelMessage: ""
@@ -52,6 +68,7 @@ Item {
   property var groupNames: []
   property var keyNames: []
   property var aliasNames: []
+  property var notes: ({})
   property var presets: []
 
   property bool busy: false
@@ -63,6 +80,12 @@ Item {
   property int _serial: 0
   property bool _ready: false
   property string _stderr: ""
+  // A zone keyboard shows a colour at once and stores it separately. Each
+  // store writes the keyboard's flash memory, so one is sent after a burst of
+  // edits, not per edit.
+  property bool _storePending: false
+  // True between a change on a zone keyboard and its store.
+  readonly property bool unsaved: _storePending
 
   function send(request, callback) {
     _serial += 1
@@ -127,18 +150,37 @@ Item {
 
   function applyState(r) {
     devices = r.devices || []
-    var klc = null
+    var list = []
+    var chosen = null
+    var named = null
     for (var i = 0; i < devices.length; i++) {
-      if (devices[i] && devices[i].kind === "klc") { klc = devices[i]; break }
+      var d = devices[i]
+      if (!d) continue
+      if (d.kind === "klc" || d.kind === "apex3") {
+        if (Model.drivable(d)) list.push(d)
+        if (!chosen && r.active && d.id === r.active && Model.drivable(d)) chosen = d
+        if (!named) named = d
+      } else if (d.kind === "apex" && !named) named = d
     }
-    device = klc
+    if (!chosen && list.length) chosen = list[0]
+    if (!chosen) chosen = named
+    var before = device ? String(device.id) + "/" + String(device.kind) : ""
+    var after = chosen ? String(chosen.id) + "/" + String(chosen.kind) : ""
+    drivable = list
+    device = chosen
     hasSnapshot = r.hasSnapshot === true
     profile = r.profile || null
+    resolved = r.resolved || []
     snapshotMessage = r.message ? String(r.message) : ""
     startingFrom = r.startingFrom || null
     modelInfo = r.model || null
     machine = r.machine || null
     modelMessage = r.modelMessage ? String(r.modelMessage) : ""
+    // Groups, key or zone names and presets belong to the keyboard.
+    if (before !== after) {
+      loadKeymap()
+      loadPresets()
+    }
   }
 
   function refresh() {
@@ -152,6 +194,7 @@ Item {
       root.groupNames = Object.keys(r.groups || {})
       root.keyNames = r.keys || []
       root.aliasNames = Object.keys(r.aliases || {})
+      root.notes = r.notes || {}
     })
   }
 
@@ -170,6 +213,13 @@ Item {
     })
   }
 
+  // With two keyboards connected, choose which one the panel and the IPC
+  // drive: a kind ("klc", "apex3"), an id ("1038:161a") or "auto".
+  function setDevice(id) {
+    storeNow()
+    send({ cmd: "set_device", device: id }, function(r) { if (r.ok) root.refresh() })
+  }
+
   function loadPresets() {
     send({ cmd: "presets" }, function(r) { if (r.ok) root.presets = r.presets || [] })
   }
@@ -179,52 +229,76 @@ Item {
     statusTimer.restart()
   }
 
+  function _setLights(on) {
+    if (!device) return
+    var next = {}
+    for (var id in _lightsOff) next[id] = _lightsOff[id]
+    next[String(device.id)] = !on
+    _lightsOff = next
+  }
+
   function _write(request, onOk) {
     send(request, function(r) {
       if (!r.ok) return
       if (onOk) onOk(r)
+      if (root.zoned) {
+        root._storePending = true
+        storeTimer.restart()
+      }
       root.refresh()
+    })
+  }
+
+  // Store what a zone keyboard is showing, so it survives an unplug. Called
+  // by the timer a few seconds after the last change, and at once when the
+  // panel closes or the keyboard is switched.
+  function storeNow() {
+    storeTimer.stop()
+    if (!_storePending) return
+    _storePending = false
+    send({ cmd: "store" }, function(r) {
+      if (r.ok && r.stored) root.flash("Saved in the keyboard")
     })
   }
 
   function apply(profile) {
     _write({ cmd: "apply", profile: profile }, function(r) {
-      root.lightsOn = true
-      root.flash("Applied " + r.keys + " keys")
+      root._setLights(true)
+      root.flash("Applied " + r.keys + (root.zoned ? " zones" : " keys"))
     })
   }
 
   function setBase(color) {
     _write({ cmd: "set_base", color: color }, function() {
-      root.lightsOn = true
+      root._setLights(true)
       root.flash("Board set to " + color)
     })
   }
 
   function setGroup(group, color) {
     _write({ cmd: "set_group", group: group, color: color }, function() {
-      root.lightsOn = true
+      root._setLights(true)
       root.flash(Model.groupLabel(group) + " set to " + color)
     })
   }
 
   function setKey(key, color) {
     _write({ cmd: "set_key", key: key, color: color }, function() {
-      root.lightsOn = true
+      root._setLights(true)
       root.flash(key + " set to " + color)
     })
   }
 
   function off() {
     _write({ cmd: "off" }, function() {
-      root.lightsOn = false
+      root._setLights(false)
       root.flash("Lights off")
     })
   }
 
   function restore() {
     _write({ cmd: "restore" }, function() {
-      root.lightsOn = true
+      root._setLights(true)
       root.flash("Restored the plugin profile")
     })
   }
@@ -244,6 +318,13 @@ Item {
     interval: 2600
     repeat: false
     onTriggered: root.actionStatus = ""
+  }
+
+  Timer {
+    id: storeTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.storeNow()
   }
 
   Process {

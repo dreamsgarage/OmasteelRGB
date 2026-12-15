@@ -1,0 +1,19 @@
+{
+  "id": "apex3-daily",
+  "name": "Blue-violet and red",
+  "default": true,
+  "device": "apex3",
+  "description": "The plugin's default map on ten zones: blue-violet, with red on the Esc and Tab column, the navigation block and the numpad's operator column.",
+  "hardware": {
+    "model": "Apex 3",
+    "usb": "1038:161a"
+  },
+  "base": "#4a5cff",
+  "groups": {
+    "navigation": "#ff2a2a"
+  },
+  "keys": {
+    "Zone 1": "#ff2a2a",
+    "Zone 10": "#ff2a2a"
+  }
+}

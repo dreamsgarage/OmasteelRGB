@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -13,8 +14,10 @@ Panel {
   ipcTarget: "steelseries.keyboard"
   manageIpc: false
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  // The theme's colours are Commons.Color. A bare `Color` here is Qt Quick's
+  // own colour helper, which has no foreground, urgent or accent.
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -22,7 +25,7 @@ Panel {
   readonly property bool canEdit: ready && !keyboard.busy
   readonly property string startingName: keyboard.startingFrom ? String(keyboard.startingFrom.name) : ""
   readonly property var keySuggestions: Model.keySuggestions(keyField.text, keyboard.keyNames, keyboard.aliasNames, 12)
-  readonly property string accentHex: Model.normalizeHex(String(Color.accent))
+  readonly property string accentHex: Model.normalizeHex(String(Commons.Color.accent))
   readonly property var swatches: Model.palette(accentHex)
   readonly property string accessCommands: Model.accessCommands(keyboard.pluginDir, keyboard.device)
   readonly property string verifyCommand: Model.verifyCommand(keyboard.device)
@@ -31,8 +34,14 @@ Panel {
   // narrower access was verified rather than just dropping the card.
   property bool narrowingChecked: false
 
+  // What the selected target is called on the Apply button.
+  readonly property string targetLabel: target === "board" ? "board"
+    : target === "key" ? (keyboard.zoned && keyField.text.trim() !== "" ? keyField.text.trim().toLowerCase() : "key")
+    : Model.groupLabel(target)
+
   // PanelHero upper-cases and elides its meta line; keep these short.
   readonly property string statusLine: !keyboard.hasDevice ? "No keyboard found"
+    : !keyboard.supported ? "Not supported yet"
     : keyboard.needsAccess ? "Needs device access"
     : keyboard.overexposed ? "Device access too broad"
     : !keyboard.hasSnapshot ? "Onboard profile, untouched"
@@ -63,6 +72,21 @@ Panel {
     keyboard.refresh()
     if (panelFlick) panelFlick.contentY = 0
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  } else {
+    // A zone keyboard stores its look a few seconds after the last change;
+    // closing the panel is a good moment not to wait for.
+    keyboard.storeNow()
+  }
+
+  // A target names a group or a key of one keyboard. When the keyboard
+  // changes, fall back to the whole board.
+  Connections {
+    target: keyboard
+    function onKindChanged() {
+      root.target = "board"
+      keyField.text = ""
+      root.cancelWrite()
+    }
   }
 
   Service { id: keyboard }
@@ -98,6 +122,21 @@ Panel {
     Qt.callLater(function() { hexField.forceActiveFocus(); hexField.selectAll() })
   }
 
+  // A zone is a key as far as the bridge is concerned: "Zone 3".
+  function selectZone(number) {
+    var name = Model.zoneName(number)
+    if (!name || !keyboard.zoned) return
+    target = "key"
+    keyField.text = name
+  }
+
+  // The first preset flagged default for this keyboard, else the first one.
+  function defaultPresetId() {
+    var list = keyboard.presets
+    for (var i = 0; i < list.length; i++) if (list[i]["default"] === true) return String(list[i].id)
+    return list.length ? String(list[0].id) : ""
+  }
+
   function applyColor() {
     var hex = Model.normalizeHex(hexField.text)
     if (!hex) {
@@ -110,7 +149,7 @@ Panel {
     } else if (target === "key") {
       var key = keyField.text.trim()
       if (!key) {
-        keyboard.lastError = "Name a key first, like Esc or KP_Delete"
+        keyboard.lastError = keyboard.zoned ? "Pick a zone first" : "Name a key first, like Esc or KP_Delete"
         return
       }
       requestWrite(function() { keyboard.setKey(key, hex) }, true)
@@ -158,6 +197,17 @@ Panel {
       if (!hex) return "bad colour, want #rrggbb"
       keyboard.setKey(key, hex); return "ok"
     }
+    // One of the ten zones of an Apex 3, 1 at the left edge: setZone 3 "#ff2a2a".
+    function setZone(zone: string, color: string): string {
+      var hex = Model.normalizeHex(color)
+      if (!hex) return "bad colour, want #rrggbb"
+      var name = Model.zoneName(zone)
+      if (!name) return "bad zone, want 1-10"
+      if (!keyboard.zoned) return "this keyboard has no zones"
+      keyboard.setKey(name, hex); return "ok"
+    }
+    // With two keyboards connected: device klc, device apex3, or device auto.
+    function device(id: string): string { keyboard.setDevice(id); return "ok" }
     function preset(id: string): string { return keyboard.loadPreset(id) ? "ok" : "unknown preset" }
     // Keymap by model token, e.g. setModel GS66; "auto" returns to DMI detection.
     function setModel(model: string): string { keyboard.setModel(model); return "ok" }
@@ -167,8 +217,13 @@ Panel {
     function status(): string {
       return JSON.stringify({
         device: keyboard.deviceName,
+        id: keyboard.device ? String(keyboard.device.id) : "",
+        kind: keyboard.kind,
+        supported: keyboard.supported,
         accessible: keyboard.accessible,
         hasSnapshot: keyboard.hasSnapshot,
+        // On a zone keyboard: a change is showing that is not stored in the keyboard yet.
+        unsaved: keyboard.unsaved,
         lightsOn: keyboard.lightsOn,
         base: keyboard.baseColor,
         model: keyboard.selectedModel,
@@ -230,9 +285,16 @@ Panel {
       onTextKey: function(t) {
         if (t === "o" || t === "O") root.togglePower()
         else if (t === "r" || t === "R") { if (root.ready && keyboard.hasSnapshot) keyboard.restore() }
-        else if (t === "p" || t === "P") root.loadPreset("gs75-photo")
+        else if (t === "p" || t === "P") {
+          var preset = keyboard.zoned ? root.defaultPresetId() : "gs75-photo"
+          if (preset !== "") root.loadPreset(preset)
+        }
         else if (t === "b" || t === "B") root.target = "board"
-        else if (t === "e" || t === "E") {
+        else if (keyboard.zoned && t.length === 1 && t >= "0" && t <= "9") {
+          // 1-9 pick a zone, 0 the tenth.
+          root.selectZone(t === "0" ? 10 : parseInt(t))
+        }
+        else if (!keyboard.zoned && (t === "e" || t === "E")) {
           // Edit one key: jump to the key target and start typing its name.
           root.target = "key"
           Qt.callLater(function() { keyField.forceActiveFocus(); keyField.selectAll() })
@@ -303,9 +365,45 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
+          // ---------- a keyboard this plugin does not drive ----------
+          Text {
+            visible: keyboard.hasDevice && !keyboard.supported
+            textFormat: Text.PlainText
+            width: parent.width
+            text: (keyboard.deviceHint !== "" ? keyboard.deviceHint
+                : "Detected, but OmasteelRGB does not drive this keyboard's lighting yet.")
+              + (keyboard.device ? " (USB " + Model.plainName(keyboard.device.id) + ")" : "")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+          }
+
+          // ---------- which keyboard, with two connected ----------
+          Flow {
+            visible: keyboard.drivable.length > 1
+            width: parent.width
+            spacing: Style.space(6)
+
+            Repeater {
+              model: keyboard.drivable
+              Button {
+                required property var modelData
+                text: Model.deviceShortLabel(modelData)
+                selected: !!keyboard.device && keyboard.device.id === modelData.id
+                enabled: !keyboard.busy
+                tooltipText: Model.deviceLabel(modelData) + ", USB " + Model.plainName(modelData.id)
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onClicked: keyboard.setDevice(String(modelData.id))
+              }
+            }
+          }
+
           // ---------- model ----------
           Column {
-            visible: keyboard.hasDevice && keyboard.modelLine !== ""
+            visible: keyboard.supported && !keyboard.zoned && keyboard.modelLine !== ""
             width: parent.width
             spacing: Style.space(6)
 
@@ -396,7 +494,9 @@ Panel {
             Text {
               textFormat: Text.PlainText
               width: parent.width
-              text: "The keyboard's HID node is root-only. Install the plugin's udev rule once; it grants the active session user access with an ACL, no sudo at runtime and no world-readable keystrokes."
+              text: keyboard.zoned
+                ? "The keyboard's lighting node is root-only. Install the plugin's udev rule once; it opens the lighting interface only, to the active session user, with an ACL. The interfaces that carry your keystrokes stay root-only, and nothing needs sudo at runtime."
+                : "The keyboard's HID node is root-only. Install the plugin's udev rule once; it grants the active session user access with an ACL, no sudo at runtime and no world-readable keystrokes."
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -436,7 +536,7 @@ Panel {
 
           // ---------- access broader than the lighting interface ----------
           Column {
-            visible: keyboard.hasDevice && !keyboard.needsAccess && keyboard.overexposed
+            visible: keyboard.supported && !keyboard.needsAccess && keyboard.overexposed
             width: parent.width
             spacing: Style.space(8)
 
@@ -451,11 +551,8 @@ Panel {
               width: parent.width
               text: "An older udev rule gives you more than the lighting controller. "
                 + (keyboard.exposedNodes.length
-                  ? "You can still open " + keyboard.exposedNodes.join(", ") + ", the keyboard's media and hotkey input. "
-                  : "")
-                + (keyboard.broadRules.length
-                  ? "Rule" + (keyboard.broadRules.length > 1 ? "s" : "") + " without the interface limit: "
-                    + keyboard.broadRules.map(function (r) { return r.path }).join(", ") + ". "
+                  ? "You can still open " + keyboard.exposedNodes.join(", ")
+                    + (keyboard.zoned ? ", which carry the keyboard's keystrokes and media keys. " : ", the keyboard's media and hotkey input. ")
                   : "")
                 + "Lighting keeps working. Run these once to replace the rule and take that access back, then check again."
               color: root.foreground
@@ -498,8 +595,25 @@ Panel {
             }
           }
 
+          // ---------- rule files that are not the plugin's to change ----------
           Text {
-            visible: root.narrowingChecked && keyboard.hasDevice && keyboard.accessible && !keyboard.overexposed
+            visible: keyboard.supported && keyboard.foreignRules.length > 0
+            textFormat: Text.PlainText
+            width: parent.width
+            text: (keyboard.foreignRules.length > 1 ? "Other udev rules open" : "Another udev rule opens")
+              + " more of this keyboard than its lighting controller. OmasteelRGB does not need that access and will not delete "
+              + (keyboard.foreignRules.length > 1 ? "these files" : "this file")
+              + ", which may hold rules for other devices. If you do not use the program it belongs to, remove the matching line yourself:\n"
+              + keyboard.foreignRules.join("\n")
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WrapAnywhere
+          }
+
+          Text {
+            visible: root.narrowingChecked && keyboard.supported && keyboard.accessible && !keyboard.overexposed
+              && keyboard.exposedNodes.length === 0
             textFormat: Text.PlainText
             width: parent.width
             text: "Verified: only the lighting controller (" + root.controlNode + ") is open to you. To see it yourself: " + root.verifyCommand
@@ -518,7 +632,9 @@ Panel {
             Text {
               textFormat: Text.PlainText
               width: parent.width
-              text: "This replaces the profile saved from Windows. Linux cannot read it back, so the only way to get that look again is SteelSeries Engine on Windows or rebuilding it here."
+              text: keyboard.zoned
+                ? "This replaces the look stored in the keyboard. Linux cannot read it back, and this plugin writes steady colours only, so a moving look can only be brought back with SteelSeries GG on Windows."
+                : "This replaces the profile saved from Windows. Linux cannot read it back, so the only way to get that look again is SteelSeries Engine on Windows or rebuilding it here."
               color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -604,6 +720,7 @@ Panel {
               }
 
               Button {
+                visible: !keyboard.zoned
                 text: "Key…"
                 selected: root.target === "key"
                 enabled: root.ready
@@ -618,9 +735,56 @@ Panel {
               }
             }
 
+            // The ten zones, as the keyboard lies on the desk: 1 at the left
+            // edge. Each segment shows its zone's colour; click one to pick it.
+            Row {
+              id: zoneStrip
+              visible: keyboard.zoned
+              width: parent.width
+              spacing: Style.space(3)
+
+              Repeater {
+                model: keyboard.zoned ? 10 : 0
+                Rectangle {
+                  id: zoneCell
+                  required property int index
+                  readonly property string zone: Model.zoneName(index + 1)
+                  // Known only once this plugin has written a look, and dark while the lights are off.
+                  readonly property string hex: keyboard.hasSnapshot && keyboard.resolved.length > index
+                    ? (keyboard.lightsOn ? String(keyboard.resolved[index]) : "#000000") : ""
+                  readonly property bool current: root.target === "key" && keyField.text === zone
+                  width: (zoneStrip.width - zoneStrip.spacing * 9) / 10
+                  height: Style.space(34)
+                  radius: Style.cornerRadius > 0 ? Style.space(5) : 0
+                  color: hex !== "" ? hex : "transparent"
+                  border.width: current ? 3 : 1
+                  border.color: current ? root.foreground : root.dim
+
+                  Text {
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: String(zoneCell.index + 1)
+                    color: zoneCell.hex !== "" ? Model.textOn(zoneCell.hex) : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: zoneCell.current
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.selectZone(zoneCell.index + 1)
+                    onEntered: if (root.bar) root.bar.showTooltip(zoneCell, Model.zoneTooltip(keyboard.notes, zoneCell.index + 1))
+                    onExited: if (root.bar) root.bar.hideTooltip(zoneCell)
+                  }
+                }
+              }
+            }
+
             TextField {
               id: keyField
-              visible: root.target === "key"
+              visible: root.target === "key" && !keyboard.zoned
               width: parent.width
               placeholderText: "Key name — esc, tab, f5, kp_delete, super…"
               foreground: root.foreground
@@ -634,7 +798,7 @@ Panel {
             }
 
             Flow {
-              visible: root.target === "key" && root.keySuggestions.length > 0
+              visible: root.target === "key" && !keyboard.zoned && root.keySuggestions.length > 0
               width: parent.width
               spacing: Style.space(4)
 
@@ -653,7 +817,7 @@ Panel {
             }
 
             Text {
-              visible: root.target === "key" && keyField.text.trim() !== "" && root.keySuggestions.length === 0
+              visible: root.target === "key" && !keyboard.zoned && keyField.text.trim() !== "" && root.keySuggestions.length === 0
               textFormat: Text.PlainText
               width: parent.width
               text: "No key called \"" + keyField.text.trim() + "\". Letters are A-Z, digits 0-9; others like Esc, Return, Space, KP_Enter, Prior (PgUp), Next (PgDn)."
@@ -720,9 +884,7 @@ Panel {
 
               Button {
                 id: applyButton
-                text: root.target === "board" ? "Apply to board"
-                  : root.target === "key" ? "Apply to key"
-                  : "Apply to " + Model.groupLabel(root.target)
+                text: "Apply to " + root.targetLabel
                 iconText: "󰸞"
                 foreground: root.foreground
                 fontFamily: root.fontFamily
@@ -777,6 +939,7 @@ Panel {
             textFormat: Text.PlainText
             width: parent.width
             text: keyboard.snapshotMessage + " Pick a target and a colour, or load a preset, to start the plugin's own map."
+              + (keyboard.zoned ? " Colours show at once and are saved in the keyboard a few seconds after your last change." : "")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

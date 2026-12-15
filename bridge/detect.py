@@ -12,12 +12,18 @@ import glob
 import os
 import re
 
+from bridge import apex3_hid
+
 VENDOR_STEELSERIES = 0x1038
 
 KLC_PRODUCT_IDS = {0x1122: "KLC", 0x113A: "KLC"}
 
-# Apex family, per OpenRGB's SteelSeriesDevices.h. We do not drive these
-# natively; they are reported so the panel can offer the OpenRGB backend.
+# The Apex 3 (ten zones) is driven natively by bridge/apex3_hid.py.
+APEX3_PRODUCT_IDS = apex3_hid.PRODUCT_IDS
+
+# Apex family, per OpenRGB's SteelSeriesDevices.h. Apart from the Apex 3 these
+# are not driven; they are reported so the panel can name the keyboard and say
+# so, instead of claiming there is none.
 APEX_PRODUCT_IDS = {
     0x161A: "Apex 3", 0x1622: "Apex 3 TKL", 0x161C: "Apex 5",
     0x1612: "Apex 7", 0x1618: "Apex 7 TKL", 0x1634: "Apex 9 TKL",
@@ -36,6 +42,14 @@ def _read(path):
             return fh.read()
     except OSError:
         return ""
+
+
+def _read_bytes(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return b""
 
 
 def _uevent(path):
@@ -70,8 +84,30 @@ def _hidraw_nodes():
             "hid_name": info.get("HID_NAME", ""),
             "driver": info.get("DRIVER", ""),
             "interface": _interface_number(sysfs),
+            "usb": _usb_device(sysfs),
         })
     return found
+
+
+def _usb_device(sysfs):
+    """The USB device a hidraw node hangs off, as its sysfs name ("1-7.2"),
+    or "". Two keyboards of the same model differ here and nowhere else."""
+    try:
+        interface_dir = os.path.dirname(os.path.realpath(os.path.join(sysfs, "device")))
+    except OSError:
+        return ""
+    if not os.path.isfile(os.path.join(interface_dir, "bInterfaceNumber")):
+        return ""
+    return os.path.basename(os.path.dirname(interface_dir))
+
+
+def _descriptor(entry):
+    """A node's HID report descriptor, read-only from sysfs."""
+    if "descriptor" in entry:
+        return entry["descriptor"]
+    if not entry.get("sysfs"):
+        return b""
+    return _read_bytes(os.path.join(entry["sysfs"], "device", "report_descriptor"))
 
 
 def _interface_number(sysfs):
@@ -102,12 +138,24 @@ def _node_open_to_user(node):
 
 # The KLC's lighting interface. Interface 1 is a Consumer Control input.
 KLC_CONTROL_INTERFACE = 0
+# The Apex 3's. Interfaces 0 and 1 carry keystrokes, 2 the media keys.
+APEX3_CONTROL_INTERFACE = apex3_hid.CONTROL_INTERFACE
 
-RULES_DIRS = ("/etc/udev/rules.d",)
+# Where udev reads rules from. A package's rules live in /usr/lib; they are
+# scanned so the panel can name a rule it will not touch.
+RULES_DIRS = ("/etc/udev/rules.d", "/run/udev/rules.d", "/usr/lib/udev/rules.d")
+
+# The only rule files the plugin's setup commands may delete or replace:
+# fixed, known names, never a path found by scanning. msi-perkeyrgb installs
+# the first with MODE="0666"; the others are this plugin's own.
+LEGACY_RULE_FILES = ("/etc/udev/rules.d/99-msi-rgb.rules",)
+OWN_RULE_FILES = ("/etc/udev/rules.d/70-steelseries-klc.rules",
+                  "/etc/udev/rules.d/70-steelseries-apex3.rules")
+
 _RULE_VENDOR_RE = re.compile(r'ATTRS?\{idVendor\}\s*==\s*"([^"]*)"', re.I)
 _RULE_PRODUCT_RE = re.compile(r'ATTRS?\{idProduct\}\s*==\s*"([^"]*)"', re.I)
 _RULE_INTERFACE_RE = re.compile(
-    r'(ENV\{ID_USB_INTERFACE_NUM\}|ATTRS?\{bInterfaceNumber\})\s*==\s*"00"', re.I)
+    r'(ENV\{ID_USB_INTERFACE_NUM\}|ATTRS?\{bInterfaceNumber\})\s*==\s*"([0-9a-fA-F]{1,2})"', re.I)
 _RULE_GRANT_RE = re.compile(r'uaccess|MODE\s*:?=\s*"0?[0-7][1-7][0-7]"|MODE\s*:?=\s*"0?[0-7][0-7][1-7]"|GROUP\s*:?=|OWNER\s*:?=', re.I)
 
 
@@ -118,14 +166,14 @@ def _matches_klc(pattern_value, ids):
     return any(fnmatch.fnmatchcase("%04x" % i, pattern) for i in ids)
 
 
-def broad_klc_rules(rules_dirs=None):
-    """udev rule files that grant a user access to KLC hidraw nodes without
-    limiting it to interface 00, one entry per file: {"path", "lines"}.
+def broad_rules(product_ids, interface, rules_dirs=None):
+    """udev rule files that grant a user access to a keyboard's hidraw nodes
+    without limiting it to the lighting interface, one entry per file:
+    {"path", "lines"}. Read-only; unreadable files are skipped.
 
-    That is OmasteelRGB's own rule before 0.1.1 and msi-perkeyrgb's
-    99-msi-rgb.rules (MODE="0666"). Either one also opens interface 1, the
-    keyboard's Consumer Control input. Read-only; unreadable files are
-    skipped."""
+    `product_ids` are the keyboard's USB product ids and `interface` its
+    lighting interface number. A rule that names that interface is the narrow
+    kind and is not listed."""
     found = []
     for directory in rules_dirs or RULES_DIRS:
         for path in sorted(glob.glob(os.path.join(directory, "*.rules"))):
@@ -140,14 +188,62 @@ def broad_klc_rules(rules_dirs=None):
                 if not vendor or not _matches_klc(vendor.group(1), (VENDOR_STEELSERIES,)):
                     continue
                 product = _RULE_PRODUCT_RE.search(text)
-                if product and not _matches_klc(product.group(1), KLC_PRODUCT_IDS):
+                if product and not _matches_klc(product.group(1), product_ids):
                     continue
-                if _RULE_INTERFACE_RE.search(text) or not _RULE_GRANT_RE.search(text):
+                limit = _RULE_INTERFACE_RE.search(text)
+                if limit and int(limit.group(2), 16) == interface:
+                    continue
+                if not _RULE_GRANT_RE.search(text):
                     continue
                 lines.append(text)
             if lines:
                 found.append({"path": path, "lines": lines})
     return found
+
+
+def broad_klc_rules(rules_dirs=None):
+    """Rules that grant the KLC without limiting it to interface 00.
+
+    That is OmasteelRGB's own rule before 0.1.1 and msi-perkeyrgb's
+    99-msi-rgb.rules (MODE="0666"). Either one also opens interface 1, the
+    keyboard's Consumer Control input."""
+    return broad_rules(KLC_PRODUCT_IDS, KLC_CONTROL_INTERFACE, rules_dirs)
+
+
+def broad_apex3_rules(rules_dirs=None):
+    """Rules that grant the Apex 3 without limiting it to interface 03, and so
+    also open the interfaces that carry its keystrokes. OpenRGB's packaged
+    rule is one."""
+    return broad_rules(APEX3_PRODUCT_IDS, APEX3_CONTROL_INTERFACE, rules_dirs)
+
+
+def _exposure(device, control_interface, rules):
+    """Fill in what this user can open beyond the lighting interface, and
+    which rule files explain it.
+
+    Only the lighting node counts as access: it is the only node the bridge
+    will open. Any other node of the keyboard this user can open is exposure,
+    and udev does not take an ACL or a mode back when a rule is replaced, so
+    it is checked on the node itself, not only in the rule files.
+
+    The rule files are split in two. `fixable_rules` are the plugin's own and
+    the one known legacy file: its setup commands replace or remove those.
+    `foreign_rules` belong to something else; the panel shows them and never
+    puts them in a command. `overexposed` is true only when the plugin's
+    commands can do something about it."""
+    device["accessible"] = any(
+        n["accessible"] for n in device["nodes"] if n["interface"] == control_interface)
+    control = [n["path"] for n in device["nodes"] if n["interface"] == control_interface]
+    device["control_node"] = control[0] if len(control) == 1 else None
+    device["exposed_nodes"] = [
+        n["path"] for n in device["nodes"]
+        if n["interface"] != control_interface and n["open_to_user"]]
+    device["broad_rules"] = rules
+    ours = LEGACY_RULE_FILES + OWN_RULE_FILES
+    device["fixable_rules"] = [r["path"] for r in rules if r.get("path") in ours]
+    device["foreign_rules"] = [r for r in rules if r.get("path") not in ours]
+    device["overexposed"] = bool(
+        device["fixable_rules"] or (device["exposed_nodes"] and not device["foreign_rules"]))
 
 
 def scan():
@@ -160,12 +256,16 @@ def scan():
 
         if product in KLC_PRODUCT_IDS:
             kind, backend, model = "klc", "klc_hid", KLC_PRODUCT_IDS[product]
+        elif product in APEX3_PRODUCT_IDS:
+            kind, backend, model = "apex3", "apex3_hid", APEX_PRODUCT_IDS.get(product, "Apex 3")
         elif product in APEX_PRODUCT_IDS:
-            kind, backend, model = "apex", "openrgb", APEX_PRODUCT_IDS[product]
+            kind, backend, model = "apex", None, APEX_PRODUCT_IDS[product]
         else:
             kind, backend, model = "unknown", None, None
 
-        device = devices.setdefault(product, {
+        # One entry per physical keyboard: two of the same model must not
+        # have their nodes mixed.
+        device = devices.setdefault((product, entry.get("usb") or ""), {
             "id": "%04x:%04x" % (entry["vendor_id"], product),
             "vendor_id": entry["vendor_id"],
             "product_id": product,
@@ -174,12 +274,20 @@ def scan():
             "kind": kind,
             "backend": backend,
             "driver": entry["driver"],
+            "usb": entry.get("usb") or "",
             "nodes": [],
             "lights_known": False,
         })
+        interface = entry["interface"]
+        if kind == "apex3" and interface == APEX3_CONTROL_INTERFACE:
+            # The interface number alone is not proof. A node that sits on
+            # interface 3 without the lighting descriptor is not counted as
+            # the lighting interface, so it can never be opened for writing.
+            if not apex3_hid.is_lighting_descriptor(_descriptor(entry)):
+                interface = None
         device["nodes"].append({
             "path": entry["node"],
-            "interface": entry["interface"],
+            "interface": interface,
             "accessible": _accessible(entry["node"]),
             "open_to_user": _node_open_to_user(entry["node"]),
         })
@@ -189,31 +297,33 @@ def scan():
         device["nodes"].sort(key=lambda n: n["path"])
         device["interfaces"] = len(device["nodes"])
         if device["kind"] == "klc":
-            # Only interface 00 counts as access: it is the only node the
-            # bridge will open. Any other KLC node this user can open is
-            # exposure left by an older, broader rule (OmasteelRGB before
-            # 0.1.1, or msi-perkeyrgb), and udev does not take an ACL or a
-            # mode back when a rule is replaced, so it is checked on the node
-            # itself, not only in the rule files.
-            device["accessible"] = any(
-                n["accessible"] for n in device["nodes"]
-                if n["interface"] == KLC_CONTROL_INTERFACE)
-            device["exposed_nodes"] = [
-                n["path"] for n in device["nodes"]
-                if n["interface"] != KLC_CONTROL_INTERFACE and n["open_to_user"]]
-            device["broad_rules"] = broad_klc_rules()
-            device["overexposed"] = bool(device["exposed_nodes"] or device["broad_rules"])
+            # Exposure here is what an older, broader rule left behind:
+            # OmasteelRGB before 0.1.1, or msi-perkeyrgb.
+            _exposure(device, KLC_CONTROL_INTERFACE, broad_klc_rules())
+        elif device["kind"] == "apex3":
+            _exposure(device, APEX3_CONTROL_INTERFACE, broad_apex3_rules())
         else:
             device["accessible"] = any(n["accessible"] for n in device["nodes"])
-        if device["kind"] == "klc" and not device["accessible"]:
+        if device["kind"] == "apex3" and device["control_node"] is None:
+            # An Apex 3 whose interface 3 does not carry the lighting
+            # descriptor this plugin was validated against. Nothing is sent.
+            device["accessible"] = False
+            device["status"] = "unsupported"
+            device["hint"] = (
+                "This Apex 3 does not show the lighting interface OmasteelRGB knows "
+                "(a firmware difference?), so nothing is sent to it. Please open an issue.")
+        elif device["kind"] in ("klc", "apex3") and not device["accessible"]:
             device["status"] = "needs-access"
             device["hint"] = (
-                "Install udev/70-steelseries-klc.rules, then "
+                "Install udev/70-steelseries-%s.rules, then "
                 "udevadm control --reload && udevadm trigger --subsystem-match=hidraw --action=add"
+                % device["kind"]
             )
         elif device["kind"] == "apex":
-            device["status"] = "needs-openrgb"
-            device["hint"] = "Apex lighting goes through OpenRGB. Install openrgb to control this device."
+            device["status"] = "unsupported"
+            device["hint"] = (
+                "Detected, but OmasteelRGB does not drive this keyboard's lighting yet. "
+                "It drives the MSI SteelSeries KLC deck and the Apex 3.")
         elif device["kind"] == "unknown":
             device["status"] = "unsupported"
             device["hint"] = "Unrecognised SteelSeries product id. A keymap contribution may be needed."

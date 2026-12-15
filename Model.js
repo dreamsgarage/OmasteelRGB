@@ -23,7 +23,9 @@ var GROUP_LABELS = {
   f_row: "F row",
   num_row: "Number row",
   characters: "Letters",
-  power: "Power key"
+  power: "Power key",
+  main: "Main keys",
+  navigation: "Navigation"
 }
 
 function urlToPath(url) {
@@ -65,10 +67,45 @@ function groupLabel(name) {
   return key.replace(/_/g, " ").replace(/^\w/, function(c) { return c.toUpperCase() })
 }
 
+// A keyboard's name comes from the device itself, and anything can be plugged
+// into a USB port claiming to be a SteelSeries keyboard. The name ends up in
+// shell components whose text format this plugin does not control, so it is
+// reduced to plain characters first: no markup can survive this.
+function plainName(value) {
+  return String(value || "").replace(/[^A-Za-z0-9 ._()+:-]/g, "").replace(/ +/g, " ").trim().substring(0, 60)
+}
+
 function deviceLabel(device) {
   if (!device) return "No SteelSeries keyboard"
-  var name = String(device.name || "SteelSeries keyboard")
+  var name = plainName(device.name) || "SteelSeries keyboard"
   return name.replace(/^SteelSeries SteelSeries\b/, "SteelSeries")
+}
+
+// The short name on the keyboard switch, shown only with two keyboards.
+function deviceShortLabel(device) {
+  if (!device) return ""
+  if (device.kind === "klc") return "Laptop deck"
+  return plainName(device.model) || deviceLabel(device)
+}
+
+// True for the kinds the bridge can write to.
+function drivable(device) {
+  return !!device && (device.kind === "klc" || device.kind === "apex3") && device.status !== "unsupported"
+}
+
+// "Zone 3" for 3; "" for anything that is not a zone number.
+function zoneName(number) {
+  var n = Math.floor(Number(number))
+  if (!isFinite(n) || n < 1 || n > 10 || String(number).trim() === "") return ""
+  return "Zone " + n
+}
+
+// "Zone 3: F3 F4, 4 5 6, ..." from the layout's notes.
+function zoneTooltip(notes, number) {
+  var name = zoneName(number)
+  if (!name) return ""
+  var keys = notes && notes[name] ? String(notes[name]) : ""
+  return keys ? name + ": around " + keys : name
 }
 
 function clamp(value, lo, hi) {
@@ -81,26 +118,41 @@ function shellQuote(text) {
   return "'" + String(text).replace(/'/g, "'\\''") + "'"
 }
 
+// The udev rule each kind of keyboard needs, by its file name in udev/.
+var RULE_FILES = {
+  klc: "70-steelseries-klc.rules",
+  apex3: "70-steelseries-apex3.rules"
+}
+
+// The only files the setup commands delete: fixed, known names. A path found
+// by scanning the rule folders never goes into a command, because a file that
+// holds a matching line can hold rules for other devices too. Rule files that
+// belong to something else are shown to the user instead (foreignRules).
+//   99-msi-rgb.rules  msi-perkeyrgb's rule for the KLC, MODE="0666"
+// The plugin's own rule files are replaced by `install`, never removed.
+var LEGACY_RULES = {
+  klc: ["/etc/udev/rules.d/99-msi-rgb.rules"],
+  apex3: []
+}
+
+function ruleKind(device) {
+  return device && device.kind === "apex3" ? "apex3" : "klc"
+}
+
 // The one-time setup, which also narrows access left by an older rule:
-// removes any rule that grants the KLC without limiting it to interface 00
-// (OmasteelRGB before 0.1.1, msi-perkeyrgb's 99-msi-rgb.rules), installs the
-// current rule, and takes back the ACL and mode an old rule left on the
-// keyboard's other interface. udev never takes those back itself when a rule
-// is replaced, so without the last step the node stays open until a reboot.
+// removes the known legacy rule, installs the current one, and takes back the
+// ACL and mode an old rule left on the keyboard's other interfaces. udev never
+// takes those back itself when a rule is replaced, so without the last step
+// the nodes stay open until a reboot.
 function accessCommands(pluginDir, device) {
-  var rule = String(pluginDir || ".") + "/udev/70-steelseries-klc.rules"
-  var remove = ["/etc/udev/rules.d/99-msi-rgb.rules"]
-  var broad = device && device.broad_rules ? device.broad_rules : []
-  for (var i = 0; i < broad.length; i++) {
-    var path = String(broad[i].path || "")
-    if (path && remove.indexOf(path) < 0) remove.push(path)
-  }
-  var parts = [
-    "sudo rm -f " + remove.map(shellQuote).join(" "),
-    "sudo install -m644 -o root -g root " + shellQuote(rule) + " /etc/udev/rules.d/",
-    "sudo udevadm control --reload",
-    "sudo udevadm trigger --subsystem-match=hidraw --action=add"
-  ]
+  var kind = ruleKind(device)
+  var rule = String(pluginDir || ".") + "/udev/" + RULE_FILES[kind]
+  var parts = []
+  var remove = LEGACY_RULES[kind]
+  if (remove.length) parts.push("sudo rm -f " + remove.map(shellQuote).join(" "))
+  parts.push("sudo install -m644 -o root -g root " + shellQuote(rule) + " /etc/udev/rules.d/")
+  parts.push("sudo udevadm control --reload")
+  parts.push("sudo udevadm trigger --subsystem-match=hidraw --action=add")
   var exposed = device && device.exposed_nodes ? device.exposed_nodes : []
   for (var j = 0; j < exposed.length; j++) {
     var node = shellQuote(exposed[j])
@@ -109,8 +161,23 @@ function accessCommands(pluginDir, device) {
   return parts.join(" && ")
 }
 
-// The lighting node (interface 00), for the verify line.
+// Rule files that open more than the lighting interface and are not the
+// plugin's to change, as "path: the matching line" for the user to edit.
+function foreignRules(device) {
+  var rules = device && device.foreign_rules ? device.foreign_rules : []
+  var out = []
+  for (var i = 0; i < rules.length; i++) {
+    var path = String(rules[i].path || "")
+    if (!path) continue
+    var lines = rules[i].lines || []
+    out.push(lines.length ? path + ": " + String(lines[0]) + (lines.length > 1 ? " (and " + (lines.length - 1) + " more)" : "") : path)
+  }
+  return out
+}
+
+// The lighting node, for the verify line.
 function controlNode(device) {
+  if (device && device.control_node) return String(device.control_node)
   var nodes = device && device.nodes ? device.nodes : []
   for (var i = 0; i < nodes.length; i++) if (nodes[i].interface === 0) return String(nodes[i].path)
   return ""

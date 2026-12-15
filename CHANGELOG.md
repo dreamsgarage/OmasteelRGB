@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.2.0 — 2026-12-14
+
+The SteelSeries Apex 3, and the open point from the marketplace review of 0.1.2.
+
+- **The Apex 3 is driven** (USB `1038:161a`, full size, ten zones). Targets are the board, three groups (main
+  keys, navigation, numpad) and the ten zones, picked from a strip in the panel that shows the keyboard's
+  current colours, or with `1`-`9` and `0`. Two presets ship. Lights off, restore, the one-time confirmation
+  before the first write and the IPC work as on the laptop deck; `setZone` is new.
+- A change shows at once and is stored in the keyboard five seconds after the last one, or when the panel
+  closes. Each store writes the keyboard's flash memory, so a burst of edits costs one store. The stored
+  look survives an unplug with nothing running.
+- The Apex 3 path needs no extra package: the driver writes the hidraw node with Python's standard library.
+  `python-hidapi` stays a requirement for the laptop deck only.
+- Its udev rule, `udev/70-steelseries-apex3.rules`, opens interface `03`, the lighting controller, and
+  nothing else. The three interfaces that carry keystrokes and media keys stay root-only and are never
+  opened. Before sending anything the driver asks the open file for its USB ids and report descriptor and
+  checks them against the lighting interface.
+- **Fixed: "No SteelSeries keyboard" with one plugged in.** The bridge found Apex keyboards and the panel
+  discarded them. Any known SteelSeries keyboard is now named. Those that are not driven (the Apex 3 TKL, the
+  Apex 5, 7, 9, Pro and M750) say "Not supported yet" instead of pointing at an OpenRGB backend that never
+  existed.
+- **From the review of 0.1.2: the setup commands no longer delete rule files found by scanning.** They
+  remove one file by its fixed name, msi-perkeyrgb's `99-msi-rgb.rules`, and replace the plugin's own rule.
+  Any other rule file that opens more of the keyboard than its lighting interface is shown in the panel,
+  path and line, for you to edit: such a file can hold rules for other devices. The scan now also reads
+  `/usr/lib/udev/rules.d` and `/run/udev/rules.d`, so a packaged rule (OpenRGB's, for the Apex 3) is named
+  too. The "Narrow device access" card appears only when the plugin's commands can fix the exposure.
+- With a laptop deck and an Apex 3 connected, two buttons choose which one the panel and the IPC drive
+  (`device klc`, `device apex3`, `device auto`). Each keyboard has its own stored look, so one keyboard's map
+  is never sent to the other.
+- `status` over IPC gains `id`, `kind`, `supported` and `unsaved`.
+- **Fixed: the "Theme accent" swatch never appeared.** The panel read the theme through a bare `Color`,
+  which in that file is Qt Quick's own colour helper, not the shell's theme. It now reads `Commons.Color`, as
+  the first-party panels do, and `omarchy agent look plugin` loads the widget without warnings.
+- A keyboard's name comes from the USB device itself, so it is reduced to plain characters before it is
+  shown.
+- The laptop-deck driver, `bridge/klc_hid.py`, is unchanged, and the 155 tests of 0.1.2 pass without edits.
+  159 tests are new.
+
+Not in this release: a brightness slider (the Apex 3's own keys do it: SteelSeries key with F11 and F12),
+animated effects, the Apex 3 TKL and the per-key Apex keyboards, noticing a keyboard the moment it is plugged
+in (the panel reads the device list when it opens).
+
+Not tested on hardware for this release: the laptop deck. The reference machine for 0.2.0 has no KLC; that
+side rests on the unchanged driver and the existing tests.
+
 ## 0.1.2 — 2026-12-06
 
 From the marketplace review of 0.1.1.
